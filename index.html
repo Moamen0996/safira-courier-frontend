@@ -765,6 +765,35 @@
             });
         }
 
+// يُضاف في تطبيق المندوب الخارجي (Courier App)
+if (navigator.geolocation) {
+    navigator.geolocation.watchPosition(async (position) => {
+        const lat = position.coords.latitude;
+        const lng = position.coords.longitude;
+        const courierName = localStorage.getItem('courier_name') || 'مندوب';
+
+        try {
+            // إرسال الإحداثيات الحية للسيرفر
+            await fetch('https://safira-logistic.vercel.app/api/courier-location', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ courierName, lat, lng })
+            });
+            console.log("تم تحديث الموقع سحابياً:", lat, lng);
+        } catch (err) {
+            console.error("فشل إرسال الموقع:", err);
+        }
+    }, (error) => {
+        console.error("خطأ في تحديد الموقع:", error.message);
+    }, {
+        enableHighAccuracy: true,
+        maximumAge: 10000,
+        timeout: 5000
+    });
+}
+
+
+        
         function showToast(message, type = 'success') {
             const container = document.getElementById('toastContainer');
             const toast = document.createElement('div');
