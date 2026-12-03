@@ -85,39 +85,65 @@ function normalizeShipment(s, idx = 0) {
 async function syncCourierShipmentsFromServer() {
   if (!currentCourier || typeof window.apiRequest !== "function") return;
 
-  const courierId = currentCourier.id || currentCourier._id || "";
+  const courierId = String(currentCourier.id || currentCourier._id || "").trim();
+  const courierName = String(currentCourier.name || "").trim();
+  const courierUsername = String(currentCourier.username || currentCourier.code || "").trim();
   const token = currentCourier.token || localStorage.getItem("courier_token") || "";
   const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
 
-  const endpoints = [
-    `/api/shipments/assigned?courierId=${encodeURIComponent(courierId)}`,
-    `/api/courier/shipments?courierId=${encodeURIComponent(courierId)}`,
-    `/api/couriers/shipments`
-  ];
+  try {
+    const data = await window.apiRequest("/api/shipments", {
+      method: "GET",
+      headers: authHeaders
+    });
 
-  for (const endpoint of endpoints) {
-    try {
-      const data = await window.apiRequest(endpoint, { headers: authHeaders });
-      const list = Array.isArray(data) ? data : (data.shipments || data.data || data.orders);
-      if (Array.isArray(list)) {
-        ordersData = list.map((item, idx) => normalizeShipment(item, idx));
-        const lastUpdatedEl = document.getElementById("lastUpdatedTime");
-        if (lastUpdatedEl) {
-          lastUpdatedEl.innerText = `آخر تحديث: ${new Date().toLocaleTimeString("ar-EG")}`;
-        }
-        renderAll();
-        return;
-      }
-    } catch {
-      // تجربة المسار التالي
+    const rawList = Array.isArray(data)
+      ? data
+      : (data.shipments || data.orders || data.data || []);
+
+    const matchedShipments = rawList.filter(s => {
+      const assignedIds = [
+        s.courierId,
+        s.delegateId,
+        s.assignedCourierId,
+        s.courier?._id,
+        s.courier?.id,
+        s.delegate?._id,
+        s.delegate?.id
+      ]
+        .filter(Boolean)
+        .map(v => String(v).trim());
+
+      const assignedNames = [
+        s.courierName,
+        s.delegateName,
+        s.courier?.name,
+        s.delegate?.name
+      ]
+        .filter(Boolean)
+        .map(v => String(v).trim().toLowerCase());
+
+      const idMatch = courierId && assignedIds.includes(courierId);
+      const userMatch = courierUsername && assignedIds.includes(courierUsername);
+      const nameMatch = courierName && assignedNames.includes(courierName.toLowerCase());
+
+      return idMatch || userMatch || nameMatch;
+    });
+
+    ordersData = matchedShipments.map((item, idx) => normalizeShipment(item, idx));
+
+    const lastUpdatedEl = document.getElementById("lastUpdatedTime");
+    if (lastUpdatedEl) {
+      lastUpdatedEl.innerText = `آخر تحديث: ${new Date().toLocaleTimeString("ar-EG")}`;
     }
+
+    renderAll();
+  } catch (error) {
+    console.error("Failed to sync shipments:", error);
+    ordersData = [];
+    renderAll();
   }
-
-  ordersData = [];
-  renderAll();
-  showToast("تعذر جلب الشحنات من السيرفر حالياً", "warning");
 }
-
 async function pushOrderStatusToServer(order) {
   if (!order || typeof window.apiRequest !== "function") return;
   const token = currentCourier?.token || localStorage.getItem("courier_token") || "";
