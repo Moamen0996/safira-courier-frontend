@@ -85,9 +85,9 @@ function normalizeShipment(s, idx = 0) {
 async function syncCourierShipmentsFromServer() {
   if (!currentCourier || typeof window.apiRequest !== "function") return;
 
-  const courierId = String(currentCourier.id || currentCourier._id || "").trim();
-  const courierName = String(currentCourier.name || "").trim();
-  const courierUsername = String(currentCourier.username || currentCourier.code || "").trim();
+  const courierId = String(currentCourier.id || currentCourier._id || "").trim().toLowerCase();
+  const courierName = String(currentCourier.name || "").trim().toLowerCase();
+  const courierUsername = String(currentCourier.username || currentCourier.code || "").trim().toLowerCase();
   const token = currentCourier.token || localStorage.getItem("courier_token") || "";
   const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
 
@@ -102,6 +102,8 @@ async function syncCourierShipmentsFromServer() {
       : (data.shipments || data.orders || data.data || []);
 
     const matchedShipments = rawList.filter(s => {
+      if (s.isDeleted === true) return false;
+
       const assignedIds = [
         s.courierId,
         s.delegateId,
@@ -112,11 +114,14 @@ async function syncCourierShipmentsFromServer() {
         s.delegate?.id
       ]
         .filter(Boolean)
-        .map(v => String(v).trim());
+        .map(v => String(v).trim().toLowerCase());
 
       const assignedNames = [
+        s.courierAssigned,
         s.courierName,
         s.delegateName,
+        s.courier,
+        s.deliveryAgent,
         s.courier?.name,
         s.delegate?.name
       ]
@@ -124,8 +129,8 @@ async function syncCourierShipmentsFromServer() {
         .map(v => String(v).trim().toLowerCase());
 
       const idMatch = courierId && assignedIds.includes(courierId);
-      const userMatch = courierUsername && assignedIds.includes(courierUsername);
-      const nameMatch = courierName && assignedNames.includes(courierName.toLowerCase());
+      const userMatch = courierUsername && (assignedIds.includes(courierUsername) || assignedNames.includes(courierUsername));
+      const nameMatch = courierName && assignedNames.some(val => val === courierName || val.includes(courierName) || courierName.includes(val));
 
       return idMatch || userMatch || nameMatch;
     });
@@ -144,6 +149,7 @@ async function syncCourierShipmentsFromServer() {
     renderAll();
   }
 }
+
 async function pushOrderStatusToServer(order) {
   if (!order || typeof window.apiRequest !== "function") return;
   const token = currentCourier?.token || localStorage.getItem("courier_token") || "";
