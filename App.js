@@ -154,61 +154,59 @@ async function handleLogin() {
     return;
   }
 
-  const loginEndpoints = [
-    "/api/couriers/login",
-    "/api/courier/login",
-    "/api/auth/courier/login",
-    "/api/auth/login"
-  ];
+  try {
+    const data = await window.apiRequest("/api/couriers", { method: "GET" });
+    const couriersList = Array.isArray(data)
+      ? data
+      : (data.couriers || data.delegates || data.data || []);
 
-  let loggedInData = null;
+    const matchedCourier = couriersList.find(c => {
+      const possibleUsers = [
+        c.username,
+        c.user,
+        c.code,
+        c.courierCode,
+        c.phone,
+        c.email,
+        c.name,
+        c.id
+      ]
+        .filter(Boolean)
+        .map(v => String(v).trim().toLowerCase());
 
-  for (const endpoint of loginEndpoints) {
-    try {
-      const res = await window.apiRequest(endpoint, {
-        method: "POST",
-        body: JSON.stringify({
-          username: usernameInput,
-          code: usernameInput,
-          email: usernameInput,
-          password: passwordInput
-        })
-      });
+      const inputLower = usernameInput.toLowerCase();
+      const userMatches = possibleUsers.includes(inputLower);
+      const passMatches = String(c.password ?? c.pass ?? "").trim() === passwordInput;
 
-      const courierObj = res.courier || res.user || res.data?.courier || res.data?.user || res.data;
-      if (courierObj && (courierObj.name || courierObj.id || courierObj._id || courierObj.username)) {
-        loggedInData = {
-          ...courierObj,
-          id: courierObj.id || courierObj._id || courierObj.username || usernameInput,
-          name: courierObj.name || courierObj.fullName || courierObj.username || usernameInput,
-          token: res.token || res.data?.token || courierObj.token || ""
-        };
-        break;
-      }
-    } catch {
-      // تجربة مسار تسجيل الدخول التالي
+      return userMatches && passMatches;
+    });
+
+    if (!matchedCourier) {
+      showToast("اسم المستخدم أو كلمة المرور غير صحيحة", "error");
+      return;
     }
+
+    currentCourier = {
+      ...matchedCourier,
+      id: matchedCourier._id || matchedCourier.id || matchedCourier.username || usernameInput,
+      name: matchedCourier.name || matchedCourier.fullName || matchedCourier.username || usernameInput,
+      zone: matchedCourier.zone || matchedCourier.governorate || matchedCourier.region || "نطاق محدد من الإدارة"
+    };
+
+    localStorage.setItem("courier_name", currentCourier.name);
+    localStorage.setItem("courierId", currentCourier.id);
+    sessionStorage.setItem("safira_active_courier", JSON.stringify(currentCourier));
+
+    applyCourierSessionUI(currentCourier);
+    showToast(`مرحباً بك ${currentCourier.name}`, "success");
+
+    startAutomaticGPSHeartbeat();
+    renderAll();
+    await syncCourierShipmentsFromServer();
+  } catch (error) {
+    console.error("Courier login failed:", error);
+    showToast("تعذر الاتصال بالسيرفر للتحقق من الحساب", "error");
   }
-
-  if (!loggedInData) {
-    showToast("بيانات الدخول غير صحيحة أو تعذر الاتصال بخادم المصادقة", "error");
-    return;
-  }
-
-  currentCourier = loggedInData;
-  localStorage.setItem("courier_name", currentCourier.name);
-  localStorage.setItem("courierId", currentCourier.id);
-  if (currentCourier.token) {
-    localStorage.setItem("courier_token", currentCourier.token);
-  }
-  sessionStorage.setItem("safira_active_courier", JSON.stringify(currentCourier));
-
-  applyCourierSessionUI(currentCourier);
-  showToast(`مرحباً بك ${currentCourier.name}`, "success");
-
-  startAutomaticGPSHeartbeat();
-  renderAll();
-  await syncCourierShipmentsFromServer();
 }
 
 function handleLogout() {
