@@ -295,3 +295,384 @@ function updateStats() {
   document.getElementById("statPostponed").innerText = ordersData.filter(o => o.status === "مؤجل").length;
   document.getElementById("ordersCountTab").innerText = ordersData.length;
 }
+
+function updateBadges() {
+  const pendingReceive = ordersData.filter(o => !o.warehouseReceived).length;
+  const returnsReady = ordersData.filter(o =>
+    (o.status === "مرتجع" || o.status === "رفض وتهرب" || o.status === "رفض بعد الوصول") &&
+    o.warehouseReturnStatus !== "returned_confirmed"
+  ).length;
+  document.getElementById("warehouseCountTab").innerText = pendingReceive + returnsReady;
+  document.getElementById("notifBadge").innerText = notifications.length;
+}
+
+function renderOrdersTable() {
+  const tbody = document.getElementById("ordersTableBody");
+  if (!tbody) return;
+  tbody.innerHTML = "";
+
+  const searchVal = (document.getElementById("orderSearchInput")?.value || "").toLowerCase().trim();
+  const statusFilter = document.getElementById("orderStatusFilter")?.value || "all";
+
+  const filtered = ordersData.filter(o => {
+    const matchSearch =
+      String(o.waybill || "").toLowerCase().includes(searchVal) ||
+      String(o.customerName || "").toLowerCase().includes(searchVal) ||
+      String(o.phone || "").toLowerCase().includes(searchVal);
+    const matchStatus = statusFilter === "all" || o.status === statusFilter;
+    return matchSearch && matchStatus;
+  });
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400">لا توجد أوردرات مخصصة لك حالياً</td></tr>`;
+    return;
+  }
+
+  filtered.forEach(order => {
+    const tr = document.createElement("tr");
+    tr.className = "hover:bg-slate-50 transition";
+    tr.innerHTML = `
+      <td class="p-4 font-black text-slate-900">${order.waybill}</td>
+      <td class="p-4">
+        <div class="font-bold text-slate-800">${order.customerName}</div>
+        <div class="text-xs text-slate-500">${order.phone}</div>
+      </td>
+      <td class="p-4">
+        <div class="font-bold text-slate-700">${order.governorate}</div>
+        <div class="text-xs text-slate-400">${order.address}</div>
+      </td>
+      <td class="p-4 font-black text-slate-900">${Number(order.amount || 0).toLocaleString()} ج.م</td>
+      <td class="p-4">
+        <select onchange="handleOrderStatusChange('${order.id}', this.value)" class="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50">
+          <option value="جديد" ${order.status === "جديد" ? "selected" : ""}>جديد</option>
+          <option value="تم التسليم" ${order.status === "تم التسليم" ? "selected" : ""}>تم التسليم</option>
+          <option value="مرتجع" ${order.status === "مرتجع" ? "selected" : ""}>مرتجع</option>
+          <option value="رفض بعد الوصول" ${order.status === "رفض بعد الوصول" ? "selected" : ""}>رفض بعد الوصول</option>
+          <option value="مؤجل" ${order.status === "مؤجل" ? "selected" : ""}>مؤجل</option>
+        </select>
+      </td>
+      <td class="p-4">
+        <input type="text" value="${order.notes || ""}" onblur="updateOrderNotes('${order.id}', this.value)" class="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg">
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function filterOrders() {
+  renderOrdersTable();
+}
+
+function updateOrderNotes(id, val) {
+  const order = ordersData.find(x => String(x.id) === String(id));
+  if (!order) return;
+  order.notes = val;
+  pushOrderStatusToServer(order);
+  showToast("تم حفظ الملاحظة", "success");
+}
+
+function handleOrderStatusChange(orderId, newStatus) {
+  const order = ordersData.find(o => String(o.id) === String(orderId));
+  if (!order) return;
+
+  if (newStatus === "مؤجل") {
+    activePostponeOrderId = orderId;
+    document.getElementById("postponeModal")?.classList.remove("hidden");
+  } else {
+    order.status = newStatus;
+    pushOrderStatusToServer(order);
+    showToast(`تم تحديث الحالة إلى (${newStatus})`, "success");
+    renderAll();
+  }
+}
+
+function closePostponeModal() {
+  document.getElementById("postponeModal")?.classList.add("hidden");
+  renderOrdersTable();
+}
+
+function confirmPostponeDate() {
+  const dateVal = document.getElementById("postponeDateInput")?.value;
+  const order = ordersData.find(o => String(o.id) === String(activePostponeOrderId));
+  if (order && dateVal) {
+    order.postponeDate = dateVal;
+    const chosenDate = new Date(dateVal);
+    const diffDays = (chosenDate - new Date()) / (1000 * 60 * 60 * 24);
+    order.status = diffDays > 7 ? "مرتجع" : "مؤجل";
+    pushOrderStatusToServer(order);
+    showToast(
+      order.status === "مرتجع"
+        ? "تم تحويل الأوردر آلياً إلى مرتجع لتجاوز التأجيل أسبوعاً"
+        : "تم تأجيل الأوردر بنجاح",
+      "success"
+    );
+  }
+  document.getElementById("postponeModal")?.classList.add("hidden");
+  renderAll();
+}
+
+function renderWarehouseOperations() {
+  const receiveContainer = document.getElementById("warehouseReceiveGrid");
+  const returnContainer = document.getElementById("warehouseReturnGrid");
+  if (receiveContainer) {
+    receiveContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد بوليصات معلقة للاستلام</div>`;
+  }
+  if (returnContainer) {
+    returnContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد مرتجعات للمخزن</div>`;
+  }
+}
+
+function renderFinancials() {
+  const banner = document.getElementById("financialBannerContainer");
+  const tableBody = document.getElementById("financialTableBody");
+  if (!banner || !tableBody) return;
+
+  const summary = calculateCourierFinancialSummary();
+  const mode = getCourierAccountMode(currentCourier);
+
+  if (summary.deliveredOrders.length === 0) {
+    tableBody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-slate-400">لا توجد عمليات مالية مكتملة بعد</td></tr>`;
+  } else {
+    tableBody.innerHTML = "";
+    summary.deliveredOrders.forEach(o => {
+      const fee = Number(o.shippingFee) || 0;
+      const amt = Number(o.amount) || 0;
+      const tr = document.createElement("tr");
+      tr.className = "hover:bg-slate-50 transition";
+      tr.innerHTML = `
+        <td class="p-3 font-bold text-slate-900">${o.waybill}</td>
+        <td class="p-3 text-slate-700">${o.customerName}</td>
+        <td class="p-3"><span class="bg-emerald-100 text-emerald-800 text-xs px-2.5 py-1 rounded-full font-bold">تم التسليم</span></td>
+        <td class="p-3 font-bold text-slate-900">${amt.toLocaleString()} ج.م</td>
+        <td class="p-3 font-bold text-safira-600">${fee.toLocaleString()} ج.م</td>
+        <td class="p-3 font-bold text-blue-600">${Math.max(0, amt - fee).toLocaleString()} ج.م</td>
+      `;
+      tableBody.appendChild(tr);
+    });
+  }
+
+  if (mode === "settlement") {
+    banner.innerHTML = `
+      <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-700 pb-4">
+        <div>
+          <div class="text-lg font-black text-white">حسابات التسوية وتوريد النقدية</div>
+          <div class="text-xs text-slate-300 mt-1">
+            إجمالي مستحقات الشركة للتسوية: <strong class="text-safira-400">${summary.companyShare.toLocaleString()} ج.م</strong>
+            | إجمالي عمولاتك: <strong class="text-emerald-300">${summary.totalCommission.toLocaleString()} ج.م</strong>
+          </div>
+        </div>
+        <button onclick="openGovPaymentModal()" class="px-5 py-2.5 bg-safira-600 hover:bg-safira-700 text-white font-bold rounded-xl text-xs transition">
+          تسليم نقدية الشركة
+        </button>
+      </div>
+    `;
+  } else {
+    const modalDuesEl = document.getElementById("modalCairoDuesAmount");
+    if (modalDuesEl) {
+      modalDuesEl.innerText = `${summary.totalCommission.toLocaleString()} ج.م`;
+    }
+    banner.innerHTML = `
+      <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-700 pb-4">
+        <div>
+          <div class="text-lg font-black text-white">حسابات المستحقات والعمولات</div>
+          <div class="text-xs text-slate-300 mt-1">
+            مستحقاتك (العمولات): <strong class="text-blue-400">${summary.totalCommission.toLocaleString()} ج.م</strong>
+            | إجمالي المحصل للشركة: <strong class="text-slate-200">${summary.companyShare.toLocaleString()} ج.م</strong>
+          </div>
+        </div>
+        <button onclick="openCairoDuesModal()" class="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs transition">
+          طلب صرف المستحقات
+        </button>
+      </div>
+    `;
+  }
+}
+
+function getRequiredSettlementAmount() {
+  const { companyShare } = calculateCourierFinancialSummary();
+  return companyShare;
+}
+
+function openGovPaymentModal() {
+  if (!currentCourier) return;
+  const requiredAmount = getRequiredSettlementAmount();
+
+  if (requiredAmount <= 0) {
+    showToast("لا توجد مبالغ متاحة للتسوية حالياً", "warning");
+    return;
+  }
+
+  document.getElementById("splitCashAmount").value = "";
+  document.getElementById("splitWalletAmount").value = "";
+  document.getElementById("splitInstapayAmount").value = "";
+  document.getElementById("modalGovTotalDues").innerText = `${requiredAmount.toLocaleString()} ج.م`;
+  document.getElementById("splitSumDisplay").innerText = "0 ج.م";
+  document.getElementById("splitValidationMsg").innerText = "";
+
+  document.getElementById("govPaymentModal")?.classList.remove("hidden");
+}
+
+function calculateSplitTotal() {
+  const requiredAmount = getRequiredSettlementAmount();
+  const cash = Number(document.getElementById("splitCashAmount")?.value) || 0;
+  const wallet = Number(document.getElementById("splitWalletAmount")?.value) || 0;
+  const instapay = Number(document.getElementById("splitInstapayAmount")?.value) || 0;
+
+  const totalSplit = cash + wallet + instapay;
+  document.getElementById("splitSumDisplay").innerText = `${totalSplit.toLocaleString()} ج.م`;
+
+  const msgEl = document.getElementById("splitValidationMsg");
+  if (!msgEl) return;
+
+  if (totalSplit !== requiredAmount) {
+    msgEl.innerText = `المتبقي: ${(requiredAmount - totalSplit).toLocaleString()} ج.م`;
+    msgEl.className = "text-amber-600 font-bold";
+  } else {
+    msgEl.innerText = "متطابق تماماً ✓";
+    msgEl.className = "text-emerald-600 font-bold";
+  }
+}
+
+async function submitGovCompanyPayment() {
+  if (!currentCourier) return;
+  const requiredAmount = getRequiredSettlementAmount();
+
+  const cash = Number(document.getElementById("splitCashAmount")?.value) || 0;
+  const wallet = Number(document.getElementById("splitWalletAmount")?.value) || 0;
+  const instapay = Number(document.getElementById("splitInstapayAmount")?.value) || 0;
+  const totalSplit = cash + wallet + instapay;
+
+  if (totalSplit !== requiredAmount) {
+    showToast(
+      `مجموع المبالغ المقسمة (${totalSplit.toLocaleString()} ج.م) لا يتطابق مع الإجمالي الواجب توريده (${requiredAmount.toLocaleString()} ج.م)`,
+      "error"
+    );
+    return;
+  }
+
+  const receiver = document.getElementById("govReceiverSelect")?.value || "";
+  const payload = {
+    courierId: currentCourier.id || currentCourier._id,
+    name: currentCourier.name,
+    zone: currentCourier.zone || "",
+    accountMode: "settlement",
+    amount: requiredAmount,
+    breakdown: { cash, wallet, instapay },
+    receiver
+  };
+
+  try {
+    if (typeof window.apiRequest === "function") {
+      await window.apiRequest("/api/settlements", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+    }
+    showToast("تم إرسال طلب توريد النقدية المقسمة بنجاح إلى الإدارة", "success");
+    closeGovPaymentModal();
+  } catch (error) {
+    console.error("Settlement error:", error);
+    showToast("تعذر إرسال طلب التسوية إلى السيرفر", "error");
+  }
+}
+
+function closeGovPaymentModal() {
+  document.getElementById("govPaymentModal")?.classList.add("hidden");
+}
+
+function openCairoDuesModal() {
+  const { totalCommission } = calculateCourierFinancialSummary();
+  const duesAmountEl = document.getElementById("modalCairoDuesAmount");
+  if (duesAmountEl) {
+    duesAmountEl.innerText = `${totalCommission.toLocaleString()} ج.م`;
+  }
+  document.getElementById("cairoDuesModal")?.classList.remove("hidden");
+}
+
+function closeCairoDuesModal() {
+  document.getElementById("cairoDuesModal")?.classList.add("hidden");
+}
+
+async function submitCairoDuesRequest() {
+  const method = document.getElementById("cairoPayoutMethod")?.value || "انستا باي";
+  const { totalCommission } = calculateCourierFinancialSummary();
+
+  if (totalCommission <= 0) {
+    showToast("لا توجد عمولات متاحة للصرف حالياً", "warning");
+    return;
+  }
+
+  try {
+    if (typeof window.apiRequest === "function") {
+      await window.apiRequest("/api/dues-requests", {
+        method: "POST",
+        body: JSON.stringify({
+          courierId: currentCourier?.id || currentCourier?._id || null,
+          name: currentCourier?.name || "",
+          accountMode: "dues",
+          amount: totalCommission,
+          method
+        })
+      });
+    }
+    showToast("تم إرسال طلب صرف المستحقات بنجاح للإدارة", "success");
+    closeCairoDuesModal();
+  } catch (error) {
+    console.error("Dues request error:", error);
+    showToast("تعذر إرسال طلب صرف المستحقات إلى السيرفر", "error");
+  }
+}
+
+function openNotificationModal() {
+  document.getElementById("notificationModal")?.classList.remove("hidden");
+}
+
+function closeNotificationModal() {
+  document.getElementById("notificationModal")?.classList.add("hidden");
+}
+
+function renderNotifications() {
+  const container = document.getElementById("notificationListContainer");
+  if (!container) return;
+  container.innerHTML = "";
+  if (notifications.length === 0) {
+    container.innerHTML = `<div class="text-xs text-slate-400 text-center p-4">لا توجد إشعارات جديدة</div>`;
+    return;
+  }
+  notifications.forEach(n => {
+    const div = document.createElement("div");
+    div.className = "bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs flex flex-col gap-1";
+    div.innerHTML = `<strong class="text-slate-900">${n.title}</strong><span class="text-slate-600">${n.message}</span><span class="text-[10px] text-slate-400">${n.time}</span>`;
+    container.appendChild(div);
+  });
+}
+
+function showToast(message, type = "success") {
+  const container = document.getElementById("toastContainer");
+  if (!container) return;
+  const toast = document.createElement("div");
+  const bgClass = type === "error" ? "bg-rose-600" : (type === "warning" ? "bg-amber-600" : "bg-emerald-600");
+  toast.className = `${bgClass} text-white px-4 py-3 rounded-xl text-xs font-bold shadow-lg transition-all duration-300 transform translate-y-2`;
+  toast.innerText = message;
+  container.appendChild(toast);
+  setTimeout(() => {
+    toast.classList.add("opacity-0", "translate-y-2");
+    setTimeout(() => toast.remove(), 300);
+  }, 3000);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  try {
+    const saved = sessionStorage.getItem("safira_active_courier");
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (parsed && (parsed.id || parsed.name)) {
+        currentCourier = parsed;
+        applyCourierSessionUI(currentCourier);
+        startAutomaticGPSHeartbeat();
+        renderAll();
+        syncCourierShipmentsFromServer();
+      }
+    }
+  } catch {}
+});
