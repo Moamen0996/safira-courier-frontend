@@ -50,20 +50,84 @@ function applyCourierSessionUI(courier) {
   if (avatarEl) avatarEl.innerText = courier.avatar || getCourierAvatarText(courier.name);
 }
 
+function resolveOrderCourierCommission(order) {
+  if (!order) return 0;
+
+  const directVal =
+    order.courierCommission ??
+    order.cShip ??
+    order.commission ??
+    order.courierFee;
+
+  if (directVal !== undefined && directVal !== null && directVal !== "") {
+    const num = Number(directVal);
+    if (!Number.isNaN(num)) return num;
+  }
+
+  if (typeof getCourierCommission === "function") {
+    const c = Number(getCourierCommission(order));
+    if (!Number.isNaN(c)) return c;
+  }
+
+  if (typeof getRatesForLocation === "function") {
+    const rates = getRatesForLocation(
+      order.city || order.governorate,
+      order.region || order.area || order.address
+    );
+    if (rates && rates.courierPrice !== undefined && !Number.isNaN(Number(rates.courierPrice))) {
+      return Number(rates.courierPrice);
+    }
+  }
+
+  return 0;
+}
+
 function calculateCourierFinancialSummary() {
-  const delivered = ordersData.filter(o => o.status === "تم التسليم");
-  const totalCollected = delivered.reduce((sum, o) => sum + (Number(o.amount) || 0), 0);
-  const totalCommission = delivered.reduce((sum, o) => sum + (Number(o.shippingFee) || 0), 0);
-  const companyShare = Math.max(0, totalCollected - totalCommission);
+  const list = Array.isArray(ordersData) ? ordersData : [];
+  const delivered = list.filter(o => String(o.status || "").trim() === "تم التسليم");
+
+  const totalCollected = delivered.reduce(
+    (sum, o) => sum + (Number(o.amount ?? o.cod ?? 0) || 0),
+    0
+  );
+
+  const totalCommission = delivered.reduce(
+    (sum, o) => sum + resolveOrderCourierCommission(o),
+    0
+  );
+
+  // العهدة المستحقة للشركة من الأوردرات المسلمة
+  const grossCustody = delivered.reduce((sum, o) => {
+    const amt = Number(o.amount ?? o.cod ?? 0) || 0;
+    const comm = resolveOrderCourierCommission(o);
+    return sum + Math.max(0, amt - comm);
+  }, 0);
+
+  // المبالغ التي تم ردها واعتمادها كعهدة (إن وُجد سجل لها)
+  const returnedCustody = delivered.reduce((sum, o) => {
+    if (o.custodyReturned || o.custodyApproved || o.settled) {
+      const amt = Number(o.amount ?? o.cod ?? 0) || 0;
+      const comm = resolveOrderCourierCommission(o);
+      return sum + Math.max(0, amt - comm);
+    }
+    return sum;
+  }, 0);
+
+  const remainingCustody = Math.max(0, grossCustody - returnedCustody);
+  const companyShare = remainingCustody;
+  const custodyReturned = remainingCustody === 0 && grossCustody > 0;
 
   return {
     deliveredOrders: delivered,
     totalCollected,
     totalCommission,
-    companyShare
+    grossCustody,
+    returnedCustody,
+    remainingCustody,
+    companyShare,
+    custodyReturned
   };
 }
-
 function normalizeShipment(s, idx = 0) {
   return {
     id: s.id || s._id || `SHP-${idx + 1}`,
