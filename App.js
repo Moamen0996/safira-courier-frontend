@@ -152,26 +152,49 @@ async function syncCourierShipmentsFromServer() {
 
 async function pushOrderStatusToServer(order) {
   if (!order || typeof window.apiRequest !== "function") return;
-  const token = currentCourier?.token || localStorage.getItem("courier_token") || "";
+
+  const shipmentId = String(order.id || order._id || order.waybill || "").trim();
+  if (!shipmentId) return;
+
+  const token = (currentCourier && currentCourier.token) || localStorage.getItem("courier_token") || "";
   const headers = token ? { Authorization: `Bearer ${token}` } : {};
 
+  const statusPayload = {
+    orderId: order.waybill || shipmentId,
+    id: shipmentId,
+    _id: order._id || shipmentId,
+    waybill: order.waybill || shipmentId,
+    status: order.status,
+    notes: order.notes || "",
+    note: order.notes || "",
+    location: (currentCourier && currentCourier.name) || order.location || "",
+    updatedByCourier: true
+  };
+
   try {
-    await window.apiRequest(`/api/shipments/${encodeURIComponent(order.id)}/status`, {
-      method: "PATCH",
+    await window.apiRequest("/api/shipments-status", {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(statusPayload)
+    });
+
+    await window.apiRequest("/api/shipments", {
+      method: "PUT",
       headers,
       body: JSON.stringify({
+        id: shipmentId,
+        _id: order._id || shipmentId,
+        waybill: order.waybill || shipmentId,
         status: order.status,
         notes: order.notes || "",
-        postponeDate: order.postponeDate || null,
-        courierId: currentCourier?.id || currentCourier?._id || null
+        note: order.notes || ""
       })
     });
   } catch (error) {
-    console.error("Failed to update shipment on server:", error);
-    showToast("تم التحديث محلياً، تعذر إرسال التغيير للسيرفر", "warning");
+    console.error("Failed to sync order status/notes:", error);
+    throw error;
   }
 }
-
 async function handleLogin() {
   const usernameInput = document.getElementById("loginUsername")?.value.trim();
   const passwordInput = document.getElementById("loginPassword")?.value.trim();
