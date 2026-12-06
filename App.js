@@ -677,6 +677,11 @@ async function submitGovCompanyPayment() {
   if (!currentCourier) return;
   const requiredAmount = getRequiredSettlementAmount();
 
+  if (requiredAmount <= 0) {
+    showToast("لا توجد عهدة مطلوبة للرد حالياً", "warning");
+    return;
+  }
+
   const cash = Number(document.getElementById("splitCashAmount")?.value) || 0;
   const wallet = Number(document.getElementById("splitWalletAmount")?.value) || 0;
   const instapay = Number(document.getElementById("splitInstapayAmount")?.value) || 0;
@@ -690,29 +695,59 @@ async function submitGovCompanyPayment() {
     return;
   }
 
-  const receiver = document.getElementById("govReceiverSelect")?.value || "";
+  const receiver = (document.getElementById("govReceiverSelect")?.value || "").trim();
+  if (!receiver) {
+    showToast("يرجى اختيار جهة أو مسئول استلام العهدة", "error");
+    return;
+  }
+
+  const summary = typeof calculateCourierFinancialSummary === "function"
+    ? calculateCourierFinancialSummary()
+    : { deliveredOrders: [] };
+
+  const deliveredOrderRefs = (summary.deliveredOrders || [])
+    .filter(o => !o.custodyReturned && !o.custodyApproved && !o.settled)
+    .map(o => o.waybill || o.id || o._id)
+    .filter(Boolean);
+
   const payload = {
     courierId: currentCourier.id || currentCourier._id,
     name: currentCourier.name,
     zone: currentCourier.zone || "",
     accountMode: "settlement",
+    requestType: "custody_return",
     amount: requiredAmount,
     breakdown: { cash, wallet, instapay },
-    receiver
+    receiver,
+    orderIds: deliveredOrderRefs,
+    status: "قيد المراجعة"
   };
 
   try {
-    if (typeof window.apiRequest === "function") {
-      await window.apiRequest("/api/settlements", {
-        method: "POST",
-        body: JSON.stringify(payload)
-      });
+    if (typeof window.apiRequest !== "function") {
+      throw new Error("apiRequest is not defined");
     }
-    showToast("تم إرسال طلب توريد النقدية المقسمة بنجاح إلى الإدارة", "success");
+
+    await window.apiRequest("/api/settlements", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+
+    (summary.deliveredOrders || []).forEach(o => {
+      if (!o.custodyReturned && !o.custodyApproved && !o.settled) {
+        o.custodyPending = true;
+      }
+    });
+
+    if (typeof renderFinancials === "function") {
+      renderFinancials();
+    }
+
+    showToast("تم إرسال طلب رد العهدة وتوريد النقدية بنجاح إلى الإدارة", "success");
     closeGovPaymentModal();
   } catch (error) {
     console.error("Settlement error:", error);
-    showToast("تعذر إرسال طلب التسوية إلى السيرفر", "error");
+    showToast("تعذر إرسال طلب رد العهدة إلى السيرفر", "error");
   }
 }
 
@@ -721,7 +756,25 @@ function closeGovPaymentModal() {
 }
 
 function openCairoDuesModal() {
-  const { totalCommission } = calculateCourierFinancialSummary();
+  const summary = typeof calculateCourierFinancialSummary === "function"
+    ? calculateCourierFinancialSummary()
+    : { totalCommission: 0, remainingCustody: 0, custodyReturned: false };
+
+  const hasPendingCustody = Array.isArray(summary.deliveredOrders)
+    ? summary.deliveredOrders.some(o => o.custodyPending && !o.custodyReturned && !o.custodyApproved && !o.settled)
+    : false;
+
+  if (Number(summary.remainingCustody || 0) > 0 || hasPendingCustody) {
+    showToast("يجب رد العهدة واعتمادها من الإدارة أولاً قبل طلب صرف المستحقات", "warning");
+    return;
+  }
+
+  const totalCommission = Number(summary.totalCommission) || 0;
+  if (totalCommission <= 0) {
+    showToast("لا توجد عمولات مستحقة للصرف حالياً", "warning");
+    return;
+  }
+
   const duesAmountEl = document.getElementById("modalCairoDuesAmount");
   if (duesAmountEl) {
     duesAmountEl.innerText = `${totalCommission.toLocaleString()} ج.م`;
