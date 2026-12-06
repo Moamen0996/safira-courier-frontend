@@ -475,6 +475,19 @@ function renderWarehouseOperations() {
   }
 }
 
+function getDeliveredOrderCommission(o) {
+  const rawComm =
+    o.courierCommission ??
+    o.cShip ??
+    o.commission ??
+    o.courierFee;
+
+  if (rawComm !== undefined && rawComm !== null && rawComm !== '') {
+    return Number(rawComm) || 0;
+  }
+  return Number(o.shippingFee) || 0;
+}
+
 function renderFinancials() {
   const banner = document.getElementById("financialBannerContainer");
   const tableBody = document.getElementById("financialTableBody");
@@ -483,13 +496,15 @@ function renderFinancials() {
   const summary = calculateCourierFinancialSummary();
   const mode = getCourierAccountMode(currentCourier);
 
-  if (summary.deliveredOrders.length === 0) {
+  if (!summary.deliveredOrders || summary.deliveredOrders.length === 0) {
     tableBody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-slate-400">لا توجد عمليات مالية مكتملة بعد</td></tr>`;
   } else {
     tableBody.innerHTML = "";
     summary.deliveredOrders.forEach(o => {
-      const fee = Number(o.shippingFee) || 0;
       const amt = Number(o.amount) || 0;
+      const comm = getDeliveredOrderCommission(o);
+      const companyNet = Math.max(0, amt - comm);
+
       const tr = document.createElement("tr");
       tr.className = "hover:bg-slate-50 transition";
       tr.innerHTML = `
@@ -497,48 +512,56 @@ function renderFinancials() {
         <td class="p-3 text-slate-700">${o.customerName}</td>
         <td class="p-3"><span class="bg-emerald-100 text-emerald-800 text-xs px-2.5 py-1 rounded-full font-bold">تم التسليم</span></td>
         <td class="p-3 font-bold text-slate-900">${amt.toLocaleString()} ج.م</td>
-        <td class="p-3 font-bold text-safira-600">${fee.toLocaleString()} ج.م</td>
-        <td class="p-3 font-bold text-blue-600">${Math.max(0, amt - fee).toLocaleString()} ج.م</td>
+        <td class="p-3 font-bold text-safira-600">${comm.toLocaleString()} ج.م</td>
+        <td class="p-3 font-bold text-blue-600">${companyNet.toLocaleString()} ج.م</td>
       `;
       tableBody.appendChild(tr);
     });
   }
 
-  if (mode === "settlement") {
-    banner.innerHTML = `
-      <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-700 pb-4">
-        <div>
-          <div class="text-lg font-black text-white">حسابات التسوية وتوريد النقدية</div>
-          <div class="text-xs text-slate-300 mt-1">
-            إجمالي مستحقات الشركة للتسوية: <strong class="text-safira-400">${summary.companyShare.toLocaleString()} ج.م</strong>
-            | إجمالي عمولاتك: <strong class="text-emerald-300">${summary.totalCommission.toLocaleString()} ج.م</strong>
-          </div>
-        </div>
-        <button onclick="openGovPaymentModal()" class="px-5 py-2.5 bg-safira-600 hover:bg-safira-700 text-white font-bold rounded-xl text-xs transition">
-          تسليم نقدية الشركة
-        </button>
-      </div>
-    `;
-  } else {
-    const modalDuesEl = document.getElementById("modalCairoDuesAmount");
-    if (modalDuesEl) {
-      modalDuesEl.innerText = `${summary.totalCommission.toLocaleString()} ج.م`;
-    }
-    banner.innerHTML = `
-      <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-700 pb-4">
-        <div>
-          <div class="text-lg font-black text-white">حسابات المستحقات والعمولات</div>
-          <div class="text-xs text-slate-300 mt-1">
-            مستحقاتك (العمولات): <strong class="text-blue-400">${summary.totalCommission.toLocaleString()} ج.م</strong>
-            | إجمالي المحصل للشركة: <strong class="text-slate-200">${summary.companyShare.toLocaleString()} ج.م</strong>
-          </div>
-        </div>
-        <button onclick="openCairoDuesModal()" class="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs transition">
-          طلب صرف المستحقات
-        </button>
-      </div>
-    `;
+  const collectedTotal = Number(summary.totalCollected ?? summary.companyShare ?? 0);
+  const commissionTotal = Number(summary.totalCommission ?? 0);
+  const custodyDue = Number(summary.custodyDue ?? summary.companyShare ?? Math.max(0, collectedTotal - commissionTotal));
+  const custodyReturned = Boolean(summary.custodyReturned || summary.isCustodyReturned || custodyDue <= 0);
+
+  const custodyBadge = custodyReturned
+    ? `<span class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold">تم رد العهدة ✓</span>`
+    : `<span class="bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-bold">بانتظار رد العهدة</span>`;
+
+  const actionButtonHtml = mode === "settlement"
+    ? `<button onclick="openGovPaymentModal()" class="px-5 py-2.5 bg-safira-600 hover:bg-safira-700 text-white font-bold rounded-xl text-xs transition">
+         رد العهدة وتوريد النقدية
+       </button>`
+    : `<div class="flex flex-wrap gap-2">
+         <button onclick="openGovPaymentModal()" class="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition">
+           رد العهدة أولاً
+         </button>
+         <button onclick="openCairoDuesModal()" ${!custodyReturned ? 'disabled title="يجب رد العهدة واعتمادها أولاً قبل طلب صرف المستحقات"' : ''} class="px-5 py-2.5 ${custodyReturned ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-600 opacity-50 cursor-not-allowed'} text-white font-bold rounded-xl text-xs transition">
+           طلب صرف المستحقات
+         </button>
+       </div>`;
+
+  const modalDuesEl = document.getElementById("modalCairoDuesAmount");
+  if (modalDuesEl) {
+    modalDuesEl.innerText = `${commissionTotal.toLocaleString()} ج.م`;
   }
+
+  banner.innerHTML = `
+    <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-700 pb-4">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="text-lg font-black text-white">${mode === "settlement" ? "حسابات رد العهدة والتسوية" : "حسابات العهدة والمستحقات"}</span>
+          ${custodyBadge}
+        </div>
+        <div class="text-xs text-slate-300 mt-1">
+          إجمالي المحصّل: <strong class="text-white">${collectedTotal.toLocaleString()} ج.م</strong>
+          | عهدة الشركة واجبة الرد: <strong class="text-amber-300">${custodyDue.toLocaleString()} ج.م</strong>
+          | مستحقاتك (العمولات): <strong class="text-emerald-300">${commissionTotal.toLocaleString()} ج.م</strong>
+        </div>
+      </div>
+      ${actionButtonHtml}
+    </div>
+  `;
 }
 
 function getRequiredSettlementAmount() {
