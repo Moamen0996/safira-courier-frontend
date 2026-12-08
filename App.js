@@ -1541,17 +1541,17 @@ function findStatusRule(statusName) {
 }
 
 function getAvailableCourierStatuses() {
-  const baseStatuses = ["جديد", "تم التسليم", "مرتجع", "رفض بعد الوصول", "رفض وتهرب", "مؤجل"];
-  const rules = getAllStatusRules();
+  const baseStatuses = ["جديد", "تم التسليم", "مرتجع", "رفض بعد الوصول", "مؤجل"];
+  const rules = typeof getAllStatusRules === "function" ? getAllStatusRules() : [];
   const result = [];
   const seen = new Set();
 
   for (const st of baseStatuses) {
-    const rule = findStatusRule(st);
+    const rule = typeof findStatusRule === "function" ? findStatusRule(st) : null;
     if (rule && (rule.enabled === false || rule.allowCourierSelect === false)) {
       continue;
     }
-    const k = normalizeStatusKey(st);
+    const k = typeof normalizeStatusKey === "function" ? normalizeStatusKey(st) : st;
     if (!seen.has(k)) {
       seen.add(k);
       result.push(st);
@@ -1562,7 +1562,7 @@ function getAvailableCourierStatuses() {
     const name = String(rule?.statusName || "").trim();
     if (!name) continue;
     if (rule.enabled === false || rule.allowCourierSelect === false) continue;
-    const k = normalizeStatusKey(name);
+    const k = typeof normalizeStatusKey === "function" ? normalizeStatusKey(name) : name;
     if (!seen.has(k)) {
       seen.add(k);
       result.push(name);
@@ -1570,6 +1570,36 @@ function getAvailableCourierStatuses() {
   }
 
   return result.length ? result : baseStatuses;
+}
+
+function resolveRuleBasedOrderFinancials(order) {
+  const rule = typeof findStatusRule === "function" ? findStatusRule(order?.status) : null;
+  const orderAmt = Number(order?.amount ?? order?.cod ?? 0) || 0;
+  const shipAmt = Number(order?.shippingFee ?? order?.shipping ?? order?.merchantShipping ?? 0) || 0;
+
+  let collected = Number(order?.collectedAmount ?? 0) || 0;
+  if (rule) {
+    if (rule.collectionType === "order_amount") collected = orderAmt;
+    else if (rule.collectionType === "shipping_table") collected = shipAmt;
+    else if (rule.collectionType === "fixed") collected = Number(rule.collectionFixedAmount || 0);
+    else if (rule.collectionType === "percentage") {
+      const pct = Math.min(100, Math.max(1, Number(rule.collectionPercentage || 1)));
+      const basis = rule.collectionBasis === "shipping" ? shipAmt : orderAmt;
+      collected = (basis * pct) / 100;
+    } else if (rule.collectionType === "none" || rule.collectionType === "zero") {
+      collected = 0;
+    }
+  }
+
+  const commission = typeof getDeliveredOrderCommission === "function"
+    ? getDeliveredOrderCommission(order)
+    : (Number(order?.courierCommission ?? order?.cShip ?? order?.commission ?? 0) || 0);
+
+  return {
+    collected: Number(collected.toFixed(2)),
+    commission: Number(commission.toFixed(2)),
+    hasRuleCommission: Boolean(rule && rule.courierCommissionType === "table" && commission > 0)
+  };
 }
 
 function isWarehouseReturnStatus(order) {
