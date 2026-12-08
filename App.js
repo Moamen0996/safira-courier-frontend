@@ -50,37 +50,6 @@ function applyCourierSessionUI(courier) {
   if (avatarEl) avatarEl.innerText = courier.avatar || getCourierAvatarText(courier.name);
 }
 
-function resolveOrderCourierCommission(order) {
-  if (!order) return 0;
-
-  const directVal =
-    order.courierCommission ??
-    order.cShip ??
-    order.commission ??
-    order.courierFee;
-
-  if (directVal !== undefined && directVal !== null && directVal !== "") {
-    const num = Number(directVal);
-    if (!Number.isNaN(num)) return num;
-  }
-
-  if (typeof getCourierCommission === "function") {
-    const c = Number(getCourierCommission(order));
-    if (!Number.isNaN(c)) return c;
-  }
-
-  if (typeof getRatesForLocation === "function") {
-    const rates = getRatesForLocation(
-      order.city || order.governorate,
-      order.region || order.area || order.address
-    );
-    if (rates && rates.courierPrice !== undefined && !Number.isNaN(Number(rates.courierPrice))) {
-      return Number(rates.courierPrice);
-    }
-  }
-
-  return 0;
-}
 
 function calculateCourierFinancialSummary() {
   const list = Array.isArray(ordersData) ? ordersData : [];
