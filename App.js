@@ -397,6 +397,8 @@ async function fetchLatestStatusRules() {
         const dataRates = await resRates.json();
         if (Array.isArray(dataRates?.statusRules)) {
           rules = dataRates.statusRules;
+        } else if (Array.isArray(dataRates?.data?.statusRules)) {
+          rules = dataRates.data.statusRules;
         }
       }
     } catch (_) {}
@@ -408,6 +410,8 @@ async function fetchLatestStatusRules() {
           const dataSync = await resSync.json();
           if (Array.isArray(dataSync?.statusRules)) {
             rules = dataSync.statusRules;
+          } else if (Array.isArray(dataSync?.data?.statusRules)) {
+            rules = dataSync.data.statusRules;
           }
         }
       } catch (_) {}
@@ -425,6 +429,12 @@ async function fetchLatestStatusRules() {
 
   return typeof getAllStatusRules === "function" ? getAllStatusRules() : [];
 }
+
+document.addEventListener("DOMContentLoaded", () => {
+  fetchLatestStatusRules().then(() => {
+    if (typeof renderAll === "function") renderAll();
+  });
+});
 
 function confirmCourierOrderReceipt(orderId) {
   const order = (Array.isArray(ordersData) ? ordersData : []).find(o => String(o.id) === String(orderId));
