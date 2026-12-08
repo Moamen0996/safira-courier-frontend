@@ -386,55 +386,6 @@ function updateStats() {
   document.getElementById("ordersCountTab").innerText = list.length;
 }
 
-async function fetchLatestStatusRules() {
-  const rawBase =
-    window.API_BASE ||
-    window.API_BASE_URL ||
-    window.BACKEND_URL ||
-    (typeof getCourierApiBaseUrl === "function" ? getCourierApiBaseUrl() : "") ||
-    "";
-  const apiBase = String(rawBase).replace(/\/+$/, "");
-
-  let rules = null;
-
-  if (apiBase) {
-    const endpoints = [
-      `${apiBase}/rates`,
-      `${apiBase}/api/rates`,
-      `${apiBase}/sync`,
-      `${apiBase}/api/sync`
-    ];
-    const uniqueEndpoints = [...new Set(endpoints)];
-
-    for (const url of uniqueEndpoints) {
-      try {
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) continue;
-        const json = await res.json();
-        const candidate =
-          Array.isArray(json?.statusRules) ? json.statusRules :
-          Array.isArray(json?.data?.statusRules) ? json.data.statusRules :
-          null;
-
-        if (Array.isArray(candidate)) {
-          rules = candidate;
-          break;
-        }
-      } catch (_) {}
-    }
-  }
-
-  if (Array.isArray(rules)) {
-    window.appData = Object.assign({}, window.appData || {}, { statusRules: rules });
-    window.adminStatusRules = rules;
-    try {
-      localStorage.setItem("safira_status_rules", JSON.stringify(rules));
-    } catch (_) {}
-    return rules;
-  }
-
-  return typeof getAllStatusRules === "function" ? getAllStatusRules() : [];
-}
 
 function syncWarehouseSubBadges(pendingReceiveCount, pendingReturnCount) {
   const receiveIds = [
