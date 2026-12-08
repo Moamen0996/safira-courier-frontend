@@ -397,15 +397,29 @@ function renderOrdersTable() {
   if (!tbody) return;
   tbody.innerHTML = "";
 
+  const normalizeSt = (v) =>
+    typeof normalizeStatusKey === "function"
+      ? normalizeStatusKey(v || "")
+      : String(v || "").trim().toLowerCase();
+
   const searchVal = (document.getElementById("orderSearchInput")?.value || "").toLowerCase().trim();
   const statusFilter = document.getElementById("orderStatusFilter")?.value || "all";
+  const statusFilterNorm = normalizeSt(statusFilter);
+
+  const availableStatuses =
+    typeof getAvailableCourierStatuses === "function"
+      ? getAvailableCourierStatuses()
+      : ["جديد", "تم التسليم", "مرتجع", "رفض بعد الوصول", "مؤجل"];
 
   const filtered = ordersData.filter(o => {
     const matchSearch =
       String(o.waybill || "").toLowerCase().includes(searchVal) ||
       String(o.customerName || "").toLowerCase().includes(searchVal) ||
       String(o.phone || "").toLowerCase().includes(searchVal);
-    const matchStatus = statusFilter === "all" || o.status === statusFilter;
+    const matchStatus =
+      statusFilter === "all" ||
+      o.status === statusFilter ||
+      normalizeSt(o.status) === statusFilterNorm;
     return matchSearch && matchStatus;
   });
 
@@ -415,6 +429,22 @@ function renderOrdersTable() {
   }
 
   filtered.forEach(order => {
+    const currentStatus = String(order.status || "جديد");
+    const currentStatusNorm = normalizeSt(currentStatus);
+
+    const statusOptionsList = [...availableStatuses];
+    const hasCurrent = statusOptionsList.some(st => normalizeSt(st) === currentStatusNorm);
+    if (currentStatus && !hasCurrent) {
+      statusOptionsList.unshift(currentStatus);
+    }
+
+    const optionsHtml = statusOptionsList
+      .map(st => {
+        const isSelected = normalizeSt(st) === currentStatusNorm ? "selected" : "";
+        return `<option value="${st}" ${isSelected}>${st}</option>`;
+      })
+      .join("");
+
     const tr = document.createElement("tr");
     tr.className = "hover:bg-slate-50 transition";
     tr.innerHTML = `
@@ -430,11 +460,7 @@ function renderOrdersTable() {
       <td class="p-4 font-black text-slate-900">${Number(order.amount || 0).toLocaleString()} ج.م</td>
       <td class="p-4">
         <select onchange="handleOrderStatusChange('${order.id}', this.value)" class="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50">
-          <option value="جديد" ${order.status === "جديد" ? "selected" : ""}>جديد</option>
-          <option value="تم التسليم" ${order.status === "تم التسليم" ? "selected" : ""}>تم التسليم</option>
-          <option value="مرتجع" ${order.status === "مرتجع" ? "selected" : ""}>مرتجع</option>
-          <option value="رفض بعد الوصول" ${order.status === "رفض بعد الوصول" ? "selected" : ""}>رفض بعد الوصول</option>
-          <option value="مؤجل" ${order.status === "مؤجل" ? "selected" : ""}>مؤجل</option>
+          ${optionsHtml}
         </select>
       </td>
       <td class="p-4">
@@ -448,7 +474,6 @@ function renderOrdersTable() {
 function filterOrders() {
   renderOrdersTable();
 }
-
 function updateOrderNotes(id, val) {
   const order = ordersData.find(x => String(x.id) === String(id));
   if (!order) return;
