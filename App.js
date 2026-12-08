@@ -2280,7 +2280,111 @@ function evaluateOrderByStatusRule(order) {
 
 
 
+const MAX_ORDER_ATTEMPTS = 3;
 
+function getOrderAttemptCount(order) {
+  const raw = Number(order?.attemptNumber ?? order?.attemptCount ?? order?.deliveryAttempt ?? 1);
+  if (Number.isNaN(raw) || raw < 1) return 1;
+  return Math.min(MAX_ORDER_ATTEMPTS, Math.floor(raw));
+}
+
+function isOrderStatusLockedForCourier(order) {
+  if (!order) return true;
+  if (order.isOutOfCoverage || order.autoReturnedOutOfCoverage) {
+    return true;
+  }
+  const st = String(order.status || "").trim();
+  const attempt = getOrderAttemptCount(order);
+  const approvedForNewAttempt = Boolean(order.attemptApproved && st === "جديد");
+  if (approvedForNewAttempt) {
+    return false;
+  }
+  return st !== "" && st !== "جديد";
+}
+
+function canRequestAnotherAttempt(order) {
+  if (!order) return false;
+  if (order.isOutOfCoverage || order.autoReturnedOutOfCoverage) return false;
+  const st = String(order.status || "").trim();
+  if (st === "" || st === "جديد") return false;
+  const attempt = getOrderAttemptCount(order);
+  if (attempt >= MAX_ORDER_ATTEMPTS) return false;
+  if (order.attemptRequestStatus === "pending") return false;
+  return true;
+}
+
+function applyApprovedAttemptFromAdmin(order) {
+  if (!order || order.isOutOfCoverage || order.autoReturnedOutOfCoverage) {
+    return { ok: false, reason: "out_of_coverage" };
+  }
+  const currentAttempt = getOrderAttemptCount(order);
+  if (currentAttempt >= MAX_ORDER_ATTEMPTS) {
+    return { ok: false, reason: "max_attempts_reached" };
+  }
+  const nextAttempt = currentAttempt + 1;
+  order.attemptNumber = nextAttempt;
+  order.attemptCount = nextAttempt;
+  order.attemptApproved = true;
+  order.attemptRequestStatus = "approved";
+  order.status = "جديد";
+  return { ok: true, attemptNumber: nextAttempt };
+}
+
+async function requestAnotherOrderAttempt(orderId) {
+  const list = Array.isArray(ordersData) ? ordersData : [];
+  const order = list.find(o => String(o.id) === String(orderId) || String(o.waybill) === String(orderId));
+  if (!order) return;
+
+  if (!canRequestAnotherAttempt(order)) {
+    const attempt = getOrderAttemptCount(order);
+    const msg = order.isOutOfCoverage
+      ? "لا يمكن طلب محاولة جديدة لأوردر خارج التغطية"
+      : attempt >= MAX_ORDER_ATTEMPTS
+        ? `تم الوصول للحد الأقصى للمحاولات (${MAX_ORDER_ATTEMPTS} محاولات)`
+        : "يوجد طلب محاولة قيد المراجعة بالفعل أو الأوردر متاح للتعديل";
+    if (typeof showToast === "function") showToast(msg, "warning");
+    return;
+  }
+
+  const currentAttempt = getOrderAttemptCount(order);
+  const requestedAttempt = Math.min(MAX_ORDER_ATTEMPTS, currentAttempt + 1);
+
+  order.attemptRequestStatus = "pending";
+  order.attemptApproved = false;
+  order.requestedAttemptNumber = requestedAttempt;
+
+  try {
+    if (typeof window.apiRequest === "function") {
+      await window.apiRequest("/api/attempt-requests", {
+        method: "POST",
+        body: JSON.stringify({
+          orderId: order.id || order._id || order.waybill,
+          waybill: order.waybill || order.id,
+          courierId: currentCourier?.id || currentCourier?._id || null,
+          courierName: currentCourier?.name || "",
+          currentStatus: order.status,
+          currentAttempt,
+          requestedAttempt,
+          status: "pending"
+        })
+      }).catch(() => {});
+    }
+
+    if (typeof pushOrderStatusToServer === "function") {
+      await pushOrderStatusToServer(order).catch(() => {});
+    }
+
+    if (typeof showToast === "function") {
+      showToast(`تم إرسال طلب محاولة رقم ${requestedAttempt} إلى الإدارة للاعتماد`, "success");
+    }
+  } finally {
+    if (typeof renderAll === "function") {
+      renderAll();
+    } else if (typeof renderOrders === "function") {
+      renderOrders();
+    }
+  }
+}
 
 
 
