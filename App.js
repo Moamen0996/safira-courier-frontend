@@ -387,32 +387,38 @@ function updateStats() {
 }
 
 async function fetchLatestStatusRules() {
-  const apiBase = String(window.API_BASE || window.BACKEND_URL || "").replace(/\/+$/, "");
+  const rawBase =
+    window.API_BASE ||
+    window.API_BASE_URL ||
+    window.BACKEND_URL ||
+    (typeof getCourierApiBaseUrl === "function" ? getCourierApiBaseUrl() : "") ||
+    "";
+  const apiBase = String(rawBase).replace(/\/+$/, "");
+
   let rules = null;
 
   if (apiBase) {
-    try {
-      const resRates = await fetch(`${apiBase}/rates`, { cache: "no-store" });
-      if (resRates.ok) {
-        const dataRates = await resRates.json();
-        if (Array.isArray(dataRates?.statusRules)) {
-          rules = dataRates.statusRules;
-        } else if (Array.isArray(dataRates?.data?.statusRules)) {
-          rules = dataRates.data.statusRules;
-        }
-      }
-    } catch (_) {}
+    const endpoints = [
+      `${apiBase}/rates`,
+      `${apiBase}/api/rates`,
+      `${apiBase}/sync`,
+      `${apiBase}/api/sync`
+    ];
+    const uniqueEndpoints = [...new Set(endpoints)];
 
-    if (!Array.isArray(rules)) {
+    for (const url of uniqueEndpoints) {
       try {
-        const resSync = await fetch(`${apiBase}/sync`, { cache: "no-store" });
-        if (resSync.ok) {
-          const dataSync = await resSync.json();
-          if (Array.isArray(dataSync?.statusRules)) {
-            rules = dataSync.statusRules;
-          } else if (Array.isArray(dataSync?.data?.statusRules)) {
-            rules = dataSync.data.statusRules;
-          }
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) continue;
+        const json = await res.json();
+        const candidate =
+          Array.isArray(json?.statusRules) ? json.statusRules :
+          Array.isArray(json?.data?.statusRules) ? json.data.statusRules :
+          null;
+
+        if (Array.isArray(candidate)) {
+          rules = candidate;
+          break;
         }
       } catch (_) {}
     }
@@ -430,12 +436,48 @@ async function fetchLatestStatusRules() {
   return typeof getAllStatusRules === "function" ? getAllStatusRules() : [];
 }
 
+function syncWarehouseSubBadges(pendingReceiveCount, pendingReturnCount) {
+  const receiveIds = [
+    "warehouseReceiveCount",
+    "pendingReceiveBadge",
+    "receiveOrdersCount",
+    "warehouseReceiveBadge"
+  ];
+  const returnIds = [
+    "warehouseReturnCount",
+    "pendingReturnBadge",
+    "returnOrdersCount",
+    "warehouseReturnBadge"
+  ];
+
+  for (const id of receiveIds) {
+    const el = document.getElementById(id);
+    if (el) el.innerText = `${pendingReceiveCount} بوليصة`;
+  }
+
+  for (const id of returnIds) {
+    const el = document.getElementById(id);
+    if (el) el.innerText = `${pendingReturnCount} أوردر`;
+  }
+
+  // احتياطي: البحث عن أي شارة نصها عدد بوليصة أو أوردر داخل تبويب المخزن
+  const whTabContent = document.getElementById("tabContent-warehouse") || document.body;
+  whTabContent.querySelectorAll("span, div").forEach(el => {
+    if (el.children.length > 0) return;
+    const txt = String(el.textContent || "").trim();
+    if (/^\d+\s*بوليصة$/.test(txt)) {
+      el.textContent = `${pendingReceiveCount} بوليصة`;
+    } else if (/^\d+\s*أوردر$/.test(txt)) {
+      el.textContent = `${pendingReturnCount} أوردر`;
+    }
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   fetchLatestStatusRules().then(() => {
     if (typeof renderAll === "function") renderAll();
   });
 });
-
 function confirmCourierOrderReceipt(orderId) {
   const order = (Array.isArray(ordersData) ? ordersData : []).find(o => String(o.id) === String(orderId));
   if (!order) return;
