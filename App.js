@@ -51,7 +51,181 @@ function applyCourierSessionUI(courier) {
 }
 
 
+function isOrderCoveredByCourierRates(order) {
+  if (!order) return false;
 
+  const directVal =
+    order.courierCommission ??
+    order.cShip ??
+    order.commission ??
+    order.courierFee;
+
+  if (directVal !== undefined && directVal !== null && directVal !== "") {
+    const num = Number(directVal);
+    if (!Number.isNaN(num) && num > 0) return true;
+  }
+
+  const courierRates =
+    typeof getCourierRatesList === "function" ? getCourierRatesList() : [];
+  if (!Array.isArray(courierRates) || courierRates.length === 0) return false;
+
+  const normalizeText =
+    typeof normalizeLocationText === "function"
+      ? normalizeLocationText
+      : (v) =>
+          (v || "")
+            .toString()
+            .trim()
+            .toLowerCase()
+            .replace(/^محافظة\s+/u, "")
+            .replace(/[أإآا]/g, "ا")
+            .replace(/ى/g, "ي")
+            .replace(/ة/g, "ه")
+            .replace(/\s+/g, " ")
+            .trim();
+
+  const rawCity =
+    order.city ||
+    order.governorate ||
+    order.gov ||
+    order.destCity ||
+    order.toCity ||
+    "";
+  const rawRegion =
+    order.region ||
+    order.area ||
+    order.district ||
+    order.zone ||
+    order.destRegion ||
+    "";
+  const rawAddress = order.address || order.street || "";
+
+  const cNorm = normalizeText(rawCity);
+  let rNorm = normalizeText(rawRegion);
+  const addrNorm = normalizeText(rawAddress);
+  const combinedLocationText = `${rNorm} ${addrNorm}`.trim();
+
+  if (!rNorm && addrNorm) {
+    rNorm = addrNorm;
+  }
+
+  let resolvedAliasRegion = "";
+  const aliasesMap =
+    typeof COURIER_SUBZONE_ALIASES !== "undefined" && COURIER_SUBZONE_ALIASES
+      ? COURIER_SUBZONE_ALIASES
+      : {};
+
+  for (const [aliasKey, mainRegion] of Object.entries(aliasesMap)) {
+    const aliasNorm = normalizeText(aliasKey);
+    if (!aliasNorm) continue;
+    if (rNorm === aliasNorm || combinedLocationText.includes(aliasNorm)) {
+      resolvedAliasRegion = normalizeText(mainRegion);
+      break;
+    }
+  }
+
+  const targetRegions = [];
+  if (resolvedAliasRegion) targetRegions.push(resolvedAliasRegion);
+  if (rNorm && !targetRegions.includes(rNorm)) targetRegions.push(rNorm);
+
+  if (cNorm && targetRegions.length > 0) {
+    const exactMatch = courierRates.some((item) => {
+      const iCity = normalizeText(item.city || item.governorate || item.gov || "");
+      const iRegion = normalizeText(
+        item.region || item.area || item.district || item.zone || ""
+      );
+      return iCity === cNorm && iRegion && targetRegions.includes(iRegion);
+    });
+    if (exactMatch) return true;
+  }
+
+  if (cNorm && combinedLocationText) {
+    const partialMatch = courierRates.some((item) => {
+      const iCity = normalizeText(item.city || item.governorate || item.gov || "");
+      const iRegion = normalizeText(
+        item.region || item.area || item.district || item.zone || ""
+      );
+      if (iCity !== cNorm || !iRegion) return false;
+      return (
+        combinedLocationText.includes(iRegion) ||
+        targetRegions.some((tr) => iRegion.includes(tr) || tr.includes(iRegion))
+      );
+    });
+    if (partialMatch) return true;
+  }
+
+  if (!cNorm && targetRegions.length > 0) {
+    const regionOnlyMatch = courierRates.some((item) => {
+      const iRegion = normalizeText(
+        item.region || item.area || item.district || item.zone || ""
+      );
+      return (
+        iRegion &&
+        (targetRegions.includes(iRegion) ||
+          targetRegions.some((tr) => tr.includes(iRegion) || iRegion.includes(tr)))
+      );
+    });
+    if (regionOnlyMatch) return true;
+  }
+
+  if (cNorm) {
+    const cityGeneralMatch = courierRates.some((item) => {
+      const iCity = normalizeText(item.city || item.governorate || item.gov || "");
+      const iRegion = normalizeText(
+        item.region || item.area || item.district || item.zone || ""
+      );
+      return (
+        iCity === cNorm &&
+        (!iRegion || iRegion.includes("عام") || iRegion.includes("كل"))
+      );
+    });
+    if (cityGeneralMatch) return true;
+  }
+
+  return false;
+}
+
+function enforceOutOfCoverageReturn(order, syncToServer = false) {
+  if (!order) return false;
+
+  const covered = isOrderCoveredByCourierRates(order);
+  if (covered) {
+    order.isOutOfCoverage = false;
+    return false;
+  }
+
+  order.isOutOfCoverage = true;
+  order.autoReturnedOutOfCoverage = true;
+
+  const alreadyReturned = String(order.status || "").trim() === "مرتجع";
+  order.status = "مرتجع";
+
+  if (!String(order.notes || "").trim()) {
+    order.notes = "خارج التغطية - تحويل تلقائي إلى مرتجع";
+  }
+
+  if (typeof applyStatusRuleToOrder === "function") {
+    applyStatusRuleToOrder(order, "مرتجع");
+  }
+
+  if (syncToServer && !alreadyReturned && typeof pushOrderStatusToServer === "function") {
+    pushOrderStatusToServer(order).catch(() => {});
+  }
+
+  return true;
+}
+
+function applyOutOfCoverageRulesToOrders(ordersList = ordersData, syncToServer = false) {
+  const list = Array.isArray(ordersList) ? ordersList : [];
+  let changedCount = 0;
+
+  for (const order of list) {
+    const wasOut = enforceOutOfCoverageReturn(order, syncToServer);
+    if (wasOut) changedCount++;
+  }
+
+  return changedCount;
+}
 
 
 async function syncCourierShipmentsFromServer() {
@@ -2696,3 +2870,5 @@ document.addEventListener("DOMContentLoaded", async () => {
     console.error("DOMContentLoaded courier init error:", err);
   }
 });
+
+
