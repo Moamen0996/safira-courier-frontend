@@ -333,13 +333,15 @@ function startAutomaticGPSHeartbeat() {
   );
 }
 
-
-
-
 function renderAll() {
   updateStats();
   renderOrdersTable();
   renderWarehouseOperations();
+  if (typeof syncWarehouseSubBadges === "function") {
+    const pendingReceive = typeof getPendingReceiveOrdersList === "function" ? getPendingReceiveOrdersList().length : 0;
+    const pendingReturn = typeof getPendingReturnOrdersList === "function" ? getPendingReturnOrdersList().length : 0;
+    syncWarehouseSubBadges(pendingReceive, pendingReturn);
+  }
   renderFinancials();
   updateBadges();
   renderNotifications();
@@ -456,6 +458,130 @@ function submitOrderReturnToWarehouse(orderId) {
     showToast(`تم إرسال المرتجع (${order.waybill || order.id}) للمخزن باسم (${receiverName})`, "success");
   }
   renderAll();
+}
+
+
+function isOrderFinalOrActionedStatus(status) {
+  const raw = String(status || "").trim();
+  if (!raw || raw === "جديد" || raw === "مؤجل") return false;
+
+  const key = typeof normalizeStatusKey === "function"
+    ? normalizeStatusKey(raw)
+    : raw.toLowerCase();
+
+  const builtInFinal = [
+    "تم التسليم",
+    "مرتجع",
+    "رفض بعد الوصول",
+    "رفض وتهرب"
+  ];
+
+  if (
+    builtInFinal.includes(raw) ||
+    builtInFinal.some(s => (typeof normalizeStatusKey === "function" ? normalizeStatusKey(s) : s) === key)
+  ) {
+    return true;
+  }
+
+  const rule = typeof findMatchingStatusRule === "function"
+    ? findMatchingStatusRule(raw)
+    : (typeof findStatusRule === "function" ? findStatusRule(raw) : null);
+
+  if (!rule) return false;
+
+  return Boolean(
+    rule.warehouseAction === "return_to_warehouse" ||
+    String(rule.collectionType || "zero") !== "zero" ||
+    String(rule.courierCommissionType || "zero") !== "zero" ||
+    String(rule.damageTarget || "none") !== "none"
+  );
+}
+
+function classifyOrderForStats(order) {
+  const status = String(order?.status || "جديد").trim();
+  const key = typeof normalizeStatusKey === "function"
+    ? normalizeStatusKey(status)
+    : status.toLowerCase();
+
+  if (status === "تم التسليم" || key === "تم التسليم" || key === "مسلم" || key === "delivered") {
+    return "delivered";
+  }
+
+  if (status === "مؤجل" || key === "مؤجل" || key.includes("مؤجل")) {
+    return "postponed";
+  }
+
+  const rule = typeof findMatchingStatusRule === "function"
+    ? findMatchingStatusRule(status)
+    : (typeof findStatusRule === "function" ? findStatusRule(status) : null);
+
+  const isEscapeOrRefusal =
+    status === "رفض وتهرب" ||
+    key.includes("تهرب") ||
+    key.includes("رفض وتهرب");
+
+  if (isEscapeOrRefusal) {
+    return "refusedEscaped";
+  }
+
+  const isRefusedAfterArrival =
+    status === "رفض بعد الوصول" ||
+    key.includes("رفض بعد الوصول") ||
+    key.includes("رفض عند الاستلام");
+
+  if (isRefusedAfterArrival) {
+    return "refusedArrival";
+  }
+
+  const isReturn =
+    status === "مرتجع" ||
+    key === "مرتجع" ||
+    key.includes("مرتجع") ||
+    rule?.warehouseAction === "return_to_warehouse";
+
+  if (isReturn) {
+    return "returned";
+  }
+
+  if (status === "جديد" || !status) {
+    return "new";
+  }
+
+  return "new";
+}
+
+function updateStats() {
+  const list = Array.isArray(ordersData) ? ordersData : [];
+  let newCount = 0;
+  let deliveredCount = 0;
+  let returnedCount = 0;
+  let refusedArrivalCount = 0;
+  let refusedEscapedCount = 0;
+  let postponedCount = 0;
+
+  for (const order of list) {
+    const bucket = classifyOrderForStats(order);
+    if (bucket === "delivered") deliveredCount++;
+    else if (bucket === "returned") returnedCount++;
+    else if (bucket === "refusedArrival") refusedArrivalCount++;
+    else if (bucket === "refusedEscaped") refusedEscapedCount++;
+    else if (bucket === "postponed") postponedCount++;
+    else newCount++;
+  }
+
+  const setStat = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.innerText = val;
+  };
+
+  setStat("statTotal", list.length);
+  setStat("statNew", newCount);
+  setStat("statDelivered", deliveredCount);
+  setStat("statReturned", returnedCount);
+  setStat("statRefusedArrival", refusedArrivalCount);
+  setStat("statRefusedEscaped", refusedEscapedCount);
+  setStat("statPostponed", postponedCount);
+  setStat("ordersCountTab", list.length);
 }
 
 
