@@ -830,6 +830,13 @@ function updateBadges() {
   if (notifEl) notifEl.innerText = Array.isArray(notifications) ? notifications.length : 0;
 }
 
+function isDeliveredFinalStatus(statusVal) {
+  const norm = typeof normalizeStatusKey === "function"
+    ? normalizeStatusKey(statusVal || "")
+    : String(statusVal || "").trim().toLowerCase();
+  return norm === "تم التسليم" || norm === "delivered";
+}
+
 function renderOrdersTable() {
   const tbody = document.getElementById("ordersTableBody");
   if (!tbody) return;
@@ -866,9 +873,37 @@ function renderOrdersTable() {
     return;
   }
 
+  const maxAttempts = typeof MAX_ORDER_ATTEMPTS === "number" ? MAX_ORDER_ATTEMPTS : 3;
+
   filtered.forEach(order => {
     const currentStatus = String(order.status || "جديد");
     const currentStatusNorm = normalizeSt(currentStatus);
+    const isDelivered = isDeliveredFinalStatus(currentStatus);
+
+    const isOutOfCoverage =
+      typeof isOrderCoveredByCourierRates === "function"
+        ? !isOrderCoveredByCourierRates(order)
+        : Boolean(order.isOutOfCoverage || order.autoReturnedOutOfCoverage);
+
+    const attemptNum =
+      typeof getOrderAttemptCount === "function"
+        ? getOrderAttemptCount(order)
+        : Math.min(maxAttempts, Math.max(1, Number(order.attemptNumber ?? order.attemptCount ?? 1) || 1));
+
+    const isLocked = isDelivered
+      ? true
+      : typeof isOrderStatusLockedForCourier === "function"
+        ? isOrderStatusLockedForCourier(order)
+        : (isOutOfCoverage || (currentStatusNorm !== "" && currentStatusNorm !== "جديد" && !order.attemptApproved));
+
+    const canReqAttempt = isDelivered || isOutOfCoverage
+      ? false
+      : typeof canRequestAnotherAttempt === "function"
+        ? canRequestAnotherAttempt(order)
+        : (currentStatusNorm !== "" && currentStatusNorm !== "جديد" && attemptNum < maxAttempts && order.attemptRequestStatus !== "pending");
+
+    const isPendingAttempt = !isDelivered && !isOutOfCoverage && order.attemptRequestStatus === "pending";
+    const isMaxedOut = !isDelivered && !isOutOfCoverage && attemptNum >= maxAttempts && currentStatusNorm !== "" && currentStatusNorm !== "جديد";
 
     const statusOptionsList = [...availableStatuses];
     const hasCurrent = statusOptionsList.some(st => normalizeSt(st) === currentStatusNorm);
@@ -882,6 +917,22 @@ function renderOrdersTable() {
         return `<option value="${st}" ${isSelected}>${st}</option>`;
       })
       .join("");
+
+    const attemptBadgeHtml = (attemptNum > 1 || (isLocked && !isDelivered))
+      ? `<span class="inline-block mr-1.5 px-2 py-0.5 text-[11px] font-bold rounded-full bg-indigo-100 text-indigo-800">محاولة رقم ${attemptNum}</span>`
+      : "";
+
+    const lockNoticeHtml = isOutOfCoverage
+      ? `<div class="mt-1 text-[11px] font-bold text-rose-600">خارج التغطية (مرتجع تلقائي - مقفول)</div>`
+      : isDelivered
+        ? `<div class="mt-1 text-[11px] font-bold text-emerald-700">تم التسليم (نهائي ومقفول)</div>`
+        : canReqAttempt
+          ? `<button type="button" onclick="requestAnotherOrderAttempt('${order.id}')" class="mt-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 transition">طلب محاولة أخرى</button>`
+          : isPendingAttempt
+            ? `<div class="mt-1.5 text-[11px] font-bold text-amber-600">بانتظار اعتماد الإدارة لمحاولة رقم ${order.requestedAttemptNumber || Math.min(maxAttempts, attemptNum + 1)}</div>`
+            : isMaxedOut
+              ? `<div class="mt-1.5 text-[11px] font-bold text-rose-600">الحد الأقصى للمحاولات (${maxAttempts}/${maxAttempts})</div>`
+              : "";
 
     const tr = document.createElement("tr");
     tr.className = "hover:bg-slate-50 transition";
@@ -897,9 +948,13 @@ function renderOrdersTable() {
       </td>
       <td class="p-4 font-black text-slate-900">${Number(order.amount || 0).toLocaleString()} ج.م</td>
       <td class="p-4">
-        <select onchange="handleOrderStatusChange('${order.id}', this.value)" class="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50">
-          ${optionsHtml}
-        </select>
+        <div class="flex flex-wrap items-center gap-1">
+          <select ${isLocked ? "disabled" : ""} onchange="handleOrderStatusChange('${order.id}', this.value)" class="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-300 ${isLocked ? "bg-slate-100 text-slate-500 cursor-not-allowed opacity-80" : "bg-slate-50"}">
+            ${optionsHtml}
+          </select>
+          ${attemptBadgeHtml}
+        </div>
+        ${lockNoticeHtml}
       </td>
       <td class="p-4">
         <input type="text" value="${order.notes || ""}" onblur="updateOrderNotes('${order.id}', this.value)" class="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg">
