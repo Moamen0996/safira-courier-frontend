@@ -349,6 +349,9 @@ function startAutomaticGPSHeartbeat() {
   );
 }
 
+
+
+
 function renderAll() {
   updateStats();
   renderOrdersTable();
@@ -372,24 +375,41 @@ function switchTab(tabId) {
 }
 
 function updateStats() {
-  document.getElementById("statTotal").innerText = ordersData.length;
-  document.getElementById("statNew").innerText = ordersData.filter(o => o.status === "جديد").length;
-  document.getElementById("statDelivered").innerText = ordersData.filter(o => o.status === "تم التسليم").length;
-  document.getElementById("statReturned").innerText = ordersData.filter(o => o.status === "مرتجع").length;
-  document.getElementById("statRefusedArrival").innerText = ordersData.filter(o => o.status === "رفض بعد الوصول").length;
-  document.getElementById("statRefusedEscaped").innerText = ordersData.filter(o => o.status === "رفض وتهرب").length;
-  document.getElementById("statPostponed").innerText = ordersData.filter(o => o.status === "مؤجل").length;
-  document.getElementById("ordersCountTab").innerText = ordersData.length;
+  const list = Array.isArray(ordersData) ? ordersData : [];
+  document.getElementById("statTotal").innerText = list.length;
+  document.getElementById("statNew").innerText = list.filter(o => o.status === "جديد").length;
+  document.getElementById("statDelivered").innerText = list.filter(o => o.status === "تم التسليم").length;
+  document.getElementById("statReturned").innerText = list.filter(o => o.status === "مرتجع").length;
+  document.getElementById("statRefusedArrival").innerText = list.filter(o => o.status === "رفض بعد الوصول").length;
+  document.getElementById("statRefusedEscaped").innerText = list.filter(o => o.status === "رفض وتهرب").length;
+  document.getElementById("statPostponed").innerText = list.filter(o => o.status === "مؤجل").length;
+  document.getElementById("ordersCountTab").innerText = list.length;
+}
+
+function getPendingReceiveOrdersList() {
+  const list = Array.isArray(ordersData) ? ordersData : [];
+  return list.filter(o => !o.warehouseReceived);
+}
+
+function getPendingReturnOrdersList() {
+  const list = Array.isArray(ordersData) ? ordersData : [];
+  if (typeof isWarehouseReturnStatus === "function") {
+    return list.filter(o => isWarehouseReturnStatus(o));
+  }
+  return list.filter(o =>
+    (o.status === "مرتجع" || o.status === "رفض وتهرب" || o.status === "رفض بعد الوصول") &&
+    o.warehouseReturnStatus !== "returned_confirmed"
+  );
 }
 
 function updateBadges() {
-  const pendingReceive = ordersData.filter(o => !o.warehouseReceived).length;
-  const returnsReady = ordersData.filter(o =>
-    (o.status === "مرتجع" || o.status === "رفض وتهرب" || o.status === "رفض بعد الوصول") &&
-    o.warehouseReturnStatus !== "returned_confirmed"
-  ).length;
-  document.getElementById("warehouseCountTab").innerText = pendingReceive + returnsReady;
-  document.getElementById("notifBadge").innerText = notifications.length;
+  const pendingReceive = getPendingReceiveOrdersList().length;
+  const returnsReady = getPendingReturnOrdersList().length;
+  const whTabEl = document.getElementById("warehouseCountTab");
+  if (whTabEl) whTabEl.innerText = pendingReceive + returnsReady;
+
+  const notifEl = document.getElementById("notifBadge");
+  if (notifEl) notifEl.innerText = Array.isArray(notifications) ? notifications.length : 0;
 }
 
 function renderOrdersTable() {
@@ -411,7 +431,7 @@ function renderOrdersTable() {
       ? getAvailableCourierStatuses()
       : ["جديد", "تم التسليم", "مرتجع", "رفض بعد الوصول", "مؤجل"];
 
-  const filtered = ordersData.filter(o => {
+  const filtered = (Array.isArray(ordersData) ? ordersData : []).filter(o => {
     const matchSearch =
       String(o.waybill || "").toLowerCase().includes(searchVal) ||
       String(o.customerName || "").toLowerCase().includes(searchVal) ||
@@ -474,6 +494,7 @@ function renderOrdersTable() {
 function filterOrders() {
   renderOrdersTable();
 }
+
 function updateOrderNotes(id, val) {
   const order = ordersData.find(x => String(x.id) === String(id));
   if (!order) return;
@@ -491,6 +512,9 @@ function handleOrderStatusChange(orderId, newStatus) {
     document.getElementById("postponeModal")?.classList.remove("hidden");
   } else {
     order.status = newStatus;
+    if (typeof applyStatusRuleToOrder === "function") {
+      applyStatusRuleToOrder(order, newStatus);
+    }
     pushOrderStatusToServer(order);
     showToast(`تم تحديث الحالة إلى (${newStatus})`, "success");
     renderAll();
@@ -510,6 +534,9 @@ function confirmPostponeDate() {
     const chosenDate = new Date(dateVal);
     const diffDays = (chosenDate - new Date()) / (1000 * 60 * 60 * 24);
     order.status = diffDays > 7 ? "مرتجع" : "مؤجل";
+    if (typeof applyStatusRuleToOrder === "function") {
+      applyStatusRuleToOrder(order, order.status);
+    }
     pushOrderStatusToServer(order);
     showToast(
       order.status === "مرتجع"
@@ -525,12 +552,43 @@ function confirmPostponeDate() {
 function renderWarehouseOperations() {
   const receiveContainer = document.getElementById("warehouseReceiveGrid");
   const returnContainer = document.getElementById("warehouseReturnGrid");
+
+  const pendingReceiveOrders = getPendingReceiveOrdersList();
+  const returnOrders = getPendingReturnOrdersList();
+
   if (receiveContainer) {
-    receiveContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد بوليصات معلقة للاستلام</div>`;
+    if (!pendingReceiveOrders.length) {
+      receiveContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد بوليصات معلقة للاستلام</div>`;
+    } else {
+      receiveContainer.innerHTML = pendingReceiveOrders.map(o => `
+        <div class="p-4 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-3">
+          <div>
+            <div class="font-black text-slate-900 text-sm">${o.waybill || o.id}</div>
+            <div class="text-xs text-slate-500">${o.customerName || "-"} • ${o.governorate || "-"}</div>
+          </div>
+          <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">${o.status || "جديد"}</span>
+        </div>
+      `).join("");
+    }
   }
+
   if (returnContainer) {
-    returnContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد مرتجعات للمخزن</div>`;
+    if (!returnOrders.length) {
+      returnContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد مرتجعات للمخزن</div>`;
+    } else {
+      returnContainer.innerHTML = returnOrders.map(o => `
+        <div class="p-4 rounded-xl border border-amber-200 bg-amber-50/40 flex items-center justify-between gap-3">
+          <div>
+            <div class="font-black text-slate-900 text-sm">${o.waybill || o.id}</div>
+            <div class="text-xs text-slate-600">${o.customerName || "-"} • ${o.governorate || "-"}</div>
+          </div>
+          <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800">${o.status || "مرتجع"}</span>
+        </div>
+      `).join("");
+    }
   }
+
+  updateBadges();
 }
 
 function getDeliveredOrderCommission(o) {
