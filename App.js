@@ -1803,55 +1803,101 @@ function isWarehouseReturnStatus(order) {
     order?.warehouseReturnStatus !== "returned_confirmed";
 }
 
+
+window.__SAFIRA_STATUS_RULES__ = window.__SAFIRA_STATUS_RULES__ || [];
+
+function persistStatusRulesEverywhere(rules) {
+  const normalized = Array.isArray(rules) ? rules : [];
+  window.__SAFIRA_STATUS_RULES__ = normalized;
+  window._cachedStatusRules = normalized;
+  window.adminStatusRules = normalized;
+  window.appData = Object.assign({}, window.appData || {}, {
+    statusRules: normalized
+  });
+
+  try {
+    localStorage.setItem("safira_status_rules", JSON.stringify(normalized));
+  } catch (_) {}
+
+  try {
+    const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
+    localStorage.setItem("app_shipping_data", JSON.stringify({
+      ...prevCache,
+      statusRules: normalized
+    }));
+  } catch (_) {}
+
+  return normalized;
+}
+
+function getAllStatusRules() {
+  if (Array.isArray(window.__SAFIRA_STATUS_RULES__) && window.__SAFIRA_STATUS_RULES__.length > 0) {
+    return window.__SAFIRA_STATUS_RULES__;
+  }
+  if (Array.isArray(window._cachedStatusRules) && window._cachedStatusRules.length > 0) {
+    return window._cachedStatusRules;
+  }
+  if (Array.isArray(window.appData?.statusRules) && window.appData.statusRules.length > 0) {
+    return window.appData.statusRules;
+  }
+  if (Array.isArray(window.adminStatusRules) && window.adminStatusRules.length > 0) {
+    return window.adminStatusRules;
+  }
+
+  try {
+    const directRules = JSON.parse(localStorage.getItem("safira_status_rules") || "null");
+    if (Array.isArray(directRules) && directRules.length > 0) {
+      return directRules;
+    }
+  } catch (_) {}
+
+  try {
+    const cached = JSON.parse(localStorage.getItem("app_shipping_data") || "{}");
+    if (Array.isArray(cached?.statusRules) && cached.statusRules.length > 0) {
+      return cached.statusRules;
+    }
+  } catch (_) {}
+
+  return [];
+}
+
+function getCourierStatusRulesList() {
+  return getAllStatusRules();
+}
+
 async function fetchLatestStatusRules() {
   const rawBase =
+    (typeof getCourierApiBaseUrl === "function" ? getCourierApiBaseUrl() : "") ||
     window.API_BASE ||
     window.API_BASE_URL ||
     window.BACKEND_URL ||
-    (typeof getCourierApiBaseUrl === "function" ? getCourierApiBaseUrl() : "") ||
     "https://safira-logistic.vercel.app/api";
 
-  const apiBase = String(rawBase).replace(/\/+$/, "");
-  let rules = null;
+  const cleanBase = String(rawBase).replace(/\/+$/, "").replace(/\/api$/i, "");
+  const endpoints = [
+    `${cleanBase}/api/rates`,
+    `${cleanBase}/api/sync`
+  ];
 
-  if (apiBase) {
-    const endpoints = [
-      `${apiBase}/rates`,
-      `${apiBase}/api/rates`,
-      `${apiBase}/sync`,
-      `${apiBase}/api/sync`
-    ];
-    const uniqueEndpoints = [...new Set(endpoints)];
-
-    for (const url of uniqueEndpoints) {
-      try {
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) continue;
-        const json = await res.json();
-        const candidate =
-          Array.isArray(json?.statusRules) ? json.statusRules :
-          Array.isArray(json?.data?.statusRules) ? json.data.statusRules :
-          null;
-
-        if (Array.isArray(candidate)) {
-          rules = candidate;
-          break;
-        }
-      } catch (_) {}
-    }
-  }
-
-  if (Array.isArray(rules)) {
-    window.appData = Object.assign({}, window.appData || {}, { statusRules: rules });
-    window.adminStatusRules = rules;
+  for (const url of endpoints) {
     try {
-      localStorage.setItem("safira_status_rules", JSON.stringify(rules));
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const candidate = typeof extractStatusRulesArray === "function"
+        ? extractStatusRulesArray(json)
+        : (Array.isArray(json?.statusRules) ? json.statusRules : Array.isArray(json?.data?.statusRules) ? json.data.statusRules : null);
+
+      if (Array.isArray(candidate) && candidate.length > 0) {
+        return persistStatusRulesEverywhere(candidate);
+      }
     } catch (_) {}
-    return rules;
   }
 
   return getAllStatusRules();
 }
+
+
 
 function findMatchingStatusRule(orderStatus) {
   const target = normalizeStatusKey(orderStatus);
