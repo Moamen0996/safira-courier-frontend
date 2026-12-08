@@ -942,18 +942,215 @@ function showToast(message, type = "success") {
   }, 3000);
 }
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   try {
     const saved = sessionStorage.getItem("safira_active_courier");
     if (saved) {
       const parsed = JSON.parse(saved);
       if (parsed && (parsed.id || parsed.name)) {
         currentCourier = parsed;
-        applyCourierSessionUI(currentCourier);
-        startAutomaticGPSHeartbeat();
-        renderAll();
-        syncCourierShipmentsFromServer();
+
+        if (typeof startAutomaticGPSHeartbeat === "function") {
+          startAutomaticGPSHeartbeat();
+        }
+
+        if (typeof syncCourierCloudDataBeforeOpen === "function") {
+          await syncCourierCloudDataBeforeOpen(currentCourier);
+        }
+
+        if (typeof applyCourierSessionUI === "function") {
+          applyCourierSessionUI(currentCourier);
+        }
+
+        if (typeof renderAll === "function") {
+          renderAll();
+        }
+
+        if (typeof syncCourierShipmentsFromServer === "function") {
+          syncCourierShipmentsFromServer();
+        }
       }
     }
-  } catch {}
+  } catch (err) {
+    console.error("DOMContentLoaded courier init error:", err);
+  }
 });
+
+
+function getCourierApiBaseUrl() {
+  if (typeof API_BASE_URL !== "undefined" && API_BASE_URL) {
+    return String(API_BASE_URL).replace(/\/+$/, "");
+  }
+  if (typeof window.API_BASE_URL === "string" && window.API_BASE_URL) {
+    return window.API_BASE_URL.replace(/\/+$/, "");
+  }
+  return "https://safira-logistic.vercel.app/api";
+}
+
+async function fetchCourierJsonSafe(url, options = {}) {
+  if (typeof window.apiRequest === "function") {
+    const cleanPath = url.startsWith("http")
+      ? url.replace(getCourierApiBaseUrl(), "")
+      : url;
+    return await window.apiRequest(cleanPath, options);
+  }
+
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options
+  });
+
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return await res.json();
+}
+
+function extractOrdersArray(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.orders)) return payload.orders;
+  if (Array.isArray(payload?.shipments)) return payload.shipments;
+  if (Array.isArray(payload?.data?.orders)) return payload.data.orders;
+  if (Array.isArray(payload?.data?.shipments)) return payload.data.shipments;
+  if (Array.isArray(payload?.data)) return payload.data;
+  return [];
+}
+
+function extractCourierRatesArray(payload) {
+  if (Array.isArray(payload?.courierRates)) return payload.courierRates;
+  if (Array.isArray(payload?.courierPricing)) return payload.courierPricing;
+  if (Array.isArray(payload?.data?.courierRates)) return payload.data.courierRates;
+  if (Array.isArray(payload?.data?.courierPricing)) return payload.data.courierPricing;
+  if (Array.isArray(payload?.rates)) {
+    return payload.rates.filter(r => r && (r.courierPrice !== undefined || r.commission !== undefined || r.type === "courier"));
+  }
+  return [];
+}
+
+async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
+  const base = getCourierApiBaseUrl();
+  const courierId = courier?.id || courier?._id || "";
+  const courierName = courier?.name || courier?.username || "";
+
+  let fetchedOrders = null;
+  let fetchedRates = null;
+
+  try {
+    // 1. جلب الشحنات مباشرة من /api/shipments
+    const shipmentsRes = await fetchCourierJsonSafe(`${base}/shipments`).catch(() => null);
+    let allShipments = extractOrdersArray(shipmentsRes);
+
+    // لو رجع فاضي، جرّب /api/sync كاحتياطي
+    if (!allShipments || allShipments.length === 0) {
+      const syncData = await fetchCourierJsonSafe(`${base}/sync`).catch(() => null);
+      allShipments = extractOrdersArray(syncData);
+    }
+
+    // فلترة شحنات المندوب الحالي إن وُجدت بيانات المندوب
+    if (Array.isArray(allShipments) && (courierId || courierName)) {
+      const idStr = String(courierId).trim();
+      const nameStr = String(courierName).trim();
+      const matched = allShipments.filter(s => {
+        const cId = String(s.courierId || s.assignedCourierId || s.courier_id || "").trim();
+        const cName = String(s.courier || s.courierName || s.deliveryAgent || s.assignedCourier || "").trim();
+        return (idStr && cId === idStr) || (nameStr && cName === nameStr);
+      });
+      fetchedOrders = matched.length > 0 ? matched : allShipments;
+    } else {
+      fetchedOrders = Array.isArray(allShipments) ? allShipments : [];
+    }
+
+    // 2. جلب جدول عمولات المناديب من /api/rates
+    const ratesRes = await fetchCourierJsonSafe(`${base}/rates`).catch(() => null);
+    fetchedRates = extractCourierRatesArray(ratesRes);
+
+    if (!fetchedRates || fetchedRates.length === 0) {
+      const syncFallback = await fetchCourierJsonSafe(`${base}/sync`).catch(() => null);
+      fetchedRates = extractCourierRatesArray(syncFallback);
+    }
+
+    // 3. تحديث المتغيرات والذاكرة قبل فتح البوابة
+    window.ordersData = fetchedOrders;
+    if (typeof ordersData !== "undefined") {
+      ordersData = fetchedOrders;
+    }
+
+    if (Array.isArray(fetchedRates) && fetchedRates.length > 0) {
+      window._cachedCourierRates = fetchedRates;
+      window.appData = Object.assign({}, window.appData || {}, {
+        courierRates: fetchedRates,
+        courierPricing: fetchedRates
+      });
+    }
+
+    try {
+      const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
+      const nextCache = {
+        ...prevCache,
+        orders: fetchedOrders,
+        courierRates: (Array.isArray(fetchedRates) && fetchedRates.length > 0)
+          ? fetchedRates
+          : (prevCache.courierRates || []),
+        courierPricing: (Array.isArray(fetchedRates) && fetchedRates.length > 0)
+          ? fetchedRates
+          : (prevCache.courierPricing || []),
+        lastCourierSyncAt: new Date().toISOString()
+      };
+      localStorage.setItem("app_shipping_data", JSON.stringify(nextCache));
+    } catch (e) {}
+
+    return {
+      ok: true,
+      ordersCount: fetchedOrders.length,
+      ratesCount: Array.isArray(fetchedRates) ? fetchedRates.length : 0
+    };
+  } catch (err) {
+    console.warn("Courier pre-open cloud sync fallback to cache:", err);
+    try {
+      const cached = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
+      if (Array.isArray(cached.orders)) {
+        window.ordersData = cached.orders;
+        if (typeof ordersData !== "undefined") ordersData = cached.orders;
+      }
+      if (Array.isArray(cached.courierRates) && cached.courierRates.length > 0) {
+        window._cachedCourierRates = cached.courierRates;
+        window.appData = Object.assign({}, window.appData || {}, {
+          courierRates: cached.courierRates,
+          courierPricing: cached.courierRates
+        });
+      }
+    } catch (e) {}
+
+    return { ok: false, error: err };
+  }
+}
+
+async function openCourierPortalWithCloudSync(courier) {
+  const loginBox = document.getElementById("courierLoginOverlay") || document.getElementById("loginOverlay");
+  const dashboardBox = document.getElementById("courierDashboard") || document.getElementById("mainDashboard");
+
+  if (typeof showToast === "function") {
+    showToast("جاري تحديث البيانات من السيرفر...", "info");
+  }
+
+  await syncCourierCloudDataBeforeOpen(courier);
+
+  loginBox?.classList.add("hidden");
+  dashboardBox?.classList.remove("hidden");
+
+  if (typeof applyCourierSessionUI === "function") {
+    applyCourierSessionUI(courier);
+  }
+  if (typeof initCourierDashboard === "function") {
+    initCourierDashboard(courier);
+  }
+  if (typeof renderAll === "function") {
+    renderAll();
+  } else {
+    if (typeof renderOrders === "function") renderOrders();
+    if (typeof renderFinancials === "function") renderFinancials();
+  }
+  if (typeof syncCourierShipmentsFromServer === "function") {
+    syncCourierShipmentsFromServer();
+  }
+}
