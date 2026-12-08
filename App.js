@@ -1518,6 +1518,126 @@ function normalizeStatusKey(val) {
     .replace(/\s+/g, " ");
 }
 
+function getAllStatusRules() {
+  const sources = [];
+  if (Array.isArray(window.appData?.statusRules)) sources.push(window.appData.statusRules);
+  if (Array.isArray(window.adminStatusRules)) sources.push(window.adminStatusRules);
+  try {
+    const localRules = JSON.parse(localStorage.getItem("safira_status_rules") || "null");
+    if (Array.isArray(localRules)) sources.push(localRules);
+  } catch (_) {}
+
+  for (const list of sources) {
+    if (Array.isArray(list) && list.length > 0) return list;
+  }
+  return [];
+}
+
+function findStatusRule(statusName) {
+  const key = normalizeStatusKey(statusName);
+  if (!key) return null;
+  const rules = getAllStatusRules();
+  return rules.find(r => normalizeStatusKey(r?.statusName) === key) || null;
+}
+
+function getAvailableCourierStatuses() {
+  const baseStatuses = ["جديد", "تم التسليم", "مرتجع", "رفض بعد الوصول", "رفض وتهرب", "مؤجل"];
+  const rules = getAllStatusRules();
+  const result = [];
+  const seen = new Set();
+
+  for (const st of baseStatuses) {
+    const rule = findStatusRule(st);
+    if (rule && (rule.enabled === false || rule.allowCourierSelect === false)) {
+      continue;
+    }
+    const k = normalizeStatusKey(st);
+    if (!seen.has(k)) {
+      seen.add(k);
+      result.push(st);
+    }
+  }
+
+  for (const rule of rules) {
+    const name = String(rule?.statusName || "").trim();
+    if (!name) continue;
+    if (rule.enabled === false || rule.allowCourierSelect === false) continue;
+    const k = normalizeStatusKey(name);
+    if (!seen.has(k)) {
+      seen.add(k);
+      result.push(name);
+    }
+  }
+
+  return result.length ? result : baseStatuses;
+}
+
+function isWarehouseReturnStatus(order) {
+  const st = String(order?.status || "").trim();
+  const key = normalizeStatusKey(st);
+  const builtInReturnKeys = new Set([
+    normalizeStatusKey("مرتجع"),
+    normalizeStatusKey("رفض بعد الوصول"),
+    normalizeStatusKey("رفض وتهرب")
+  ]);
+
+  const rule = findStatusRule(st);
+  const ruleWantsReturn = rule?.warehouseAction === "return_to_warehouse";
+
+  return (builtInReturnKeys.has(key) || ruleWantsReturn) &&
+    order?.warehouseReturnStatus !== "returned_confirmed";
+}
+
+async function fetchLatestStatusRules() {
+  const rawBase =
+    window.API_BASE ||
+    window.API_BASE_URL ||
+    window.BACKEND_URL ||
+    (typeof getCourierApiBaseUrl === "function" ? getCourierApiBaseUrl() : "") ||
+    "https://safira-logistic.vercel.app/api";
+
+  const apiBase = String(rawBase).replace(/\/+$/, "");
+  let rules = null;
+
+  if (apiBase) {
+    const endpoints = [
+      `${apiBase}/rates`,
+      `${apiBase}/api/rates`,
+      `${apiBase}/sync`,
+      `${apiBase}/api/sync`
+    ];
+    const uniqueEndpoints = [...new Set(endpoints)];
+
+    for (const url of uniqueEndpoints) {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) continue;
+        const json = await res.json();
+        const candidate =
+          Array.isArray(json?.statusRules) ? json.statusRules :
+          Array.isArray(json?.data?.statusRules) ? json.data.statusRules :
+          null;
+
+        if (Array.isArray(candidate)) {
+          rules = candidate;
+          break;
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (Array.isArray(rules)) {
+    window.appData = Object.assign({}, window.appData || {}, { statusRules: rules });
+    window.adminStatusRules = rules;
+    try {
+      localStorage.setItem("safira_status_rules", JSON.stringify(rules));
+    } catch (_) {}
+    return rules;
+  }
+
+  return getAllStatusRules();
+}
+
 function findMatchingStatusRule(orderStatus) {
   const target = normalizeStatusKey(orderStatus);
   if (!target) return null;
