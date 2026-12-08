@@ -665,6 +665,392 @@ function getCourierRatesList() {
   return [];
 }
 
+
+
+const COURIER_SUBZONE_ALIASES = {
+  // القاهرة
+  "مايو": "حلوان",
+  "15 مايو": "حلوان",
+  "مدينه 15 مايو": "حلوان",
+  "حدائق حلوان": "حلوان",
+  "المعصره": "حلوان",
+  "طره": "حلوان",
+  "التجمع": "القاهره الجديده",
+  "التجمع الاول": "القاهره الجديده",
+  "التجمع الخامس": "القاهره الجديده",
+  "التجمع الثالث": "القاهره الجديده",
+  "الرحاب": "القاهره الجديده",
+  "مدينتي": "القاهره الجديده",
+  "القطاميه": "القاهره الجديده",
+  "مصر الجديده": "مصر الجديده",
+  "هليوبوليس": "مصر الجديده",
+  "الكوربه": "مصر الجديده",
+  "النزهه": "النزهه",
+  "شيراتون": "النزهه",
+  "مساكن شيراتون": "النزهه",
+  "مدينه نصر": "مدينه نصر",
+  "الحي العاشر": "مدينه نصر",
+  "الحي السابع": "مدينه نصر",
+  "الحي الثامن": "مدينه نصر",
+  "العباسيه": "العباسيه",
+  "الوايلي": "الوايلي",
+  "غمره": "الوايلي",
+  "المعادي": "المعادي",
+  "زهراء المعادي": "المعادي",
+  "حدائق المعادي": "المعادي",
+  "دار السلام": "دار السلام",
+  "البساتين": "البساتين",
+  "المقطم": "المقطم",
+  "الهضبه الوسطي": "المقطم",
+  "السيده زينب": "السيده زينب",
+  "السيده عائشه": "الخليفه",
+  "الامام الشافعي": "مصر القديمه",
+  "المنيل": "مصر القديمه",
+  "فم الخليج": "مصر القديمه",
+  "شبرا": "شبرا",
+  "شبرا الخيمه": "شبرا الخيمه",
+  "روض الفرج": "روض الفرج",
+  "الزاويه الحمراء": "الزاويه الحمراء",
+  "الشرابيه": "الشرابيه",
+  "حدائق القبه": "حدائق القبه",
+  "الزيتون": "الزيتون",
+  "المطريه": "المطريه",
+  "عين شمس": "عين شمس",
+  "عزبه النخل": "المرج",
+  "المرج": "المرج",
+  "الخانكه": "الخانكه",
+  "الشروق": "الشروق",
+  "بدر": "بدر",
+  "العاصمه الاداريه": "العاصمه الاداريه",
+
+  // الجيزة
+  "فيصل": "الهرم",
+  "شارع فيصل": "الهرم",
+  "المريوطيه": "الهرم",
+  "الطوابق": "الهرم",
+  "كفر طهرمس": "الهرم",
+  "حدائق الاهرام": "الهرم",
+  "الرمايه": "الهرم",
+  "بولاق الدكرور": "بولاق الدكرور",
+  "ناهيا": "بولاق الدكرور",
+  "الدقي": "الدقي",
+  "المهندسين": "العجوزه",
+  "العجوزه": "العجوزه",
+  "الكيت كات": "امبابه",
+  "امبابه": "امبابه",
+  "الوراق": "الوراق",
+  "اوسيم": "اوسيم",
+  "كرداسه": "كرداسه",
+  "ابو النمرس": "ابو النمرس",
+  "الحوامديه": "الحوامديه",
+  "البدرشين": "البدرشين",
+  "العياط": "العياط",
+  "الصف": "الصف",
+  "اطفيح": "اطفيح",
+  "6 اكتوبر": "6 اكتوبر",
+  "السادس من اكتوبر": "6 اكتوبر",
+  "الحي المتميز": "6 اكتوبر",
+  "حدائق اكتوبر": "حدائق اكتوبر",
+  "الشيخ زايد": "الشيخ زايد",
+  "زايد": "الشيخ زايد",
+
+  // الإسكندرية
+  "سموحه": "سيدي جابر",
+  "سيدي جابر": "سيدي جابر",
+  "كليوباترا": "سيدي جابر",
+  "سبورتنج": "سيدي جابر",
+  "محطه الرمل": "وسط الاسكندريه",
+  "المنشيه": "الجمرك",
+  "بحري": "الجمرك",
+  "الابراهيميه": "باب شرق",
+  "كامب شيزار": "باب شرق",
+  "الشاطبي": "باب شرق",
+  "الازاريطه": "باب شرق",
+  "ميامي": "المنتزه",
+  "العصافره": "المنتزه",
+  "سيدي بشر": "المنتزه",
+  "المندره": "المنتزه",
+  "ابو قير": "المنتزه",
+  "الفلک": "المنتزه",
+  "الدخيله": "الدخيله",
+  "العجمي": "العجمي",
+  "الهانوفيل": "العجمي",
+  "البيطاش": "العجمي",
+  "برج العرب": "برج العرب",
+  "العامريه": "العامريه",
+
+  // القليوبية
+  "بنها": "بنها",
+  "قليوب": "قليوب",
+  "القناطر الخيريه": "القناطر الخيريه",
+  "الخصوص": "الخصوص",
+  "العبور": "العبور",
+  "شبين القناطر": "شبين القناطر",
+  "كفر شكر": "كفر شكر",
+  "طوخ": "طوخ",
+
+  // الدقهلية
+  "المنصوره": "المنصوره",
+  "طلخا": "طلخا",
+  "ميت غمر": "ميت غمر",
+  "السنبلاوين": "السنبلاوين",
+  "دكرنس": "دكرنس",
+  "بلقاس": "بلقاس",
+  "المنزله": "المنزله",
+  "شربين": "شربين",
+  "اجا": "اجا",
+  "منيه النصر": "منيه النصر",
+  "جمصه": "جمصه",
+  "المطريه دقهليه": "المطريه",
+
+  // الشرقية
+  "الزقازيق": "الزقازيق",
+  "العاشر من رمضان": "العاشر من رمضان",
+  "العاشر": "العاشر من رمضان",
+  "بلبيس": "بلبيس",
+  "منيا القمح": "منيا القمح",
+  "ابو كبير": "ابو كبير",
+  "فاقوس": "فاقوس",
+  "الحسينيه": "الحسينيه",
+  "ههيا": "ههيا",
+  "الابراهيميه شرقيه": "الابراهيميه",
+  "ديرب نجم": "ديرب نجم",
+  "مشتول السوق": "مشتول السوق",
+  "القنايات": "القنايات",
+  "كفر صقر": "كفر صقر",
+  "اولاد صقر": "اولاد صقر",
+  "الصالحيه الجديده": "الصالحيه الجديده",
+
+  // الغربية
+  "طنطا": "طنطا",
+  "المحله الكبري": "المحله الكبري",
+  "المحله": "المحله الكبري",
+  "كفر الزيات": "كفر الزيات",
+  "زفتي": "زفتي",
+  "السنطه": "السنطه",
+  "قطور": "قطور",
+  "بسيون": "بسيون",
+  "سمنود": "سمنود",
+
+  // المنوفية
+  "شبين الكوم": "شبين الكوم",
+  "السادات": "السادات",
+  "مدينه السادات": "السادات",
+  "منوف": "منوف",
+  "اشمون": "اشمون",
+  "الباجور": "الباجور",
+  "تلا": "تلا",
+  "قويسنا": "قويسنا",
+  "بركه السبع": "بركه السبع",
+  "الشهداء": "الشهداء",
+
+  // البحيرة
+  "دمنهور": "دمنهور",
+  "كفر الدوار": "كفر الدوار",
+  "رشيد": "رشيد",
+  "ادكو": "ادكو",
+  "ابو حمص": "ابو حمص",
+  "الدلنجات": "الدلنجات",
+  "المحموديه": "المحموديه",
+  "ايتاي البارود": "ايتاي البارود",
+  "حوش عيسي": "حوش عيسي",
+  "شبراخيت": "شبراخيت",
+  "كوم حماده": "كوم حماده",
+  "بدر بحيره": "بدر",
+  "وادي النطرون": "وادي النطرون",
+  "النوباريه": "النوباريه",
+
+  // كفر الشيخ
+  "كفر الشيخ": "كفر الشيخ",
+  "دسوق": "دسوق",
+  "فوه": "فوه",
+  "مطوبس": "مطوبس",
+  "بلطيم": "بلطيم",
+  "الحامول": "الحامول",
+  "بيلا": "بيلا",
+  "الرياض": "الرياض",
+  "سيدي سالم": "سيدي سالم",
+  "قلين": "قلين",
+
+  // دمياط
+  "دمياط": "دمياط",
+  "دمياط الجديده": "دمياط الجديده",
+  "فارسكور": "فارسكور",
+  "الزرقا": "الزرقا",
+  "كفر البطيخ": "كفر البطيخ",
+  "راس البر": "راس البر",
+
+  // بورسعيد
+  "بورسعيد": "بورسعيد",
+  "بورفؤاد": "بورفؤاد",
+  "الزهور": "بورسعيد",
+  "العرب": "بورسعيد",
+  "المناخ": "بورسعيد",
+  "الضواحي": "بورسعيد",
+
+  // الإسماعيلية
+  "الاسماعيليه": "الاسماعيليه",
+  "الشيخ زايد اسماعيليه": "الاسماعيليه",
+  "فايد": "فايد",
+  "القنطره شرق": "القنطره شرق",
+  "القنطره غرب": "القنطره غرب",
+  "التل الكبير": "التل الكبير",
+  "ابو صوير": "ابو صوير",
+  "القصاصين": "القصاصين",
+
+  // السويس
+  "السويس": "السويس",
+  "الاربعين": "الاربعين",
+  "الجناين": "الجناين",
+  "عتاقه": "عتاقه",
+  "فيصل السويس": "فيصل",
+
+  // الفيوم
+  "الفيوم": "الفيوم",
+  "الفيوم الجديده": "الفيوم الجديده",
+  "طاميه": "طاميه",
+  "سنورس": "سنورس",
+  "ابشواي": "ابشواي",
+  "اطسا": "اطسا",
+  "يوسف الصديق": "يوسف الصديق",
+
+  // بني سويف
+  "بني سويف": "بني سويف",
+  "بني سويف الجديده": "بني سويف الجديده",
+  "الواسطي": "الواسطي",
+  "ناصر": "ناصر",
+  "اهناسيا": "اهناسيا",
+  "ببا": "ببا",
+  "سمسطا": "سمسطا",
+  "الفشن": "الفشن",
+
+  // المنيا
+  "المنيا": "المنيا",
+  "المنيا الجديده": "المنيا الجديده",
+  "مغاغه": "مغاغه",
+  "بني مزار": "بني مزار",
+  "مطاي": "مطاي",
+  "سمالوط": "سمالوط",
+  "ابو قرقاص": "ابو قرقاص",
+  "ملوي": "ملوي",
+  "دير مواس": "دير مواس",
+  "العدوه": "العدوه",
+
+  // أسيوط
+  "اسيوط": "اسيوط",
+  "اسيوط الجديده": "اسيوط الجديده",
+  "ديروط": "ديروط",
+  "القوصيه": "القوصيه",
+  "ابنووب": "ابنووب",
+  "منفلوط": "منفلوط",
+  "ابو تيج": "ابو تيج",
+  "الغنايم": "الغنايم",
+  "ساحل سليم": "ساحل سليم",
+  "البداري": "البداري",
+  "صدفا": "صدفا",
+  "الفتح": "الفتح",
+
+  // سوهاج
+  "سوهاج": "سوهاج",
+  "سوهاج الجديده": "سوهاج الجديده",
+  "اخميم": "اخميم",
+  "البلينا": "البلينا",
+  "المراغه": "المراغه",
+  "المنشاه": "المنشاه",
+  "دار السلام سوهاج": "دار السلام",
+  "جرجا": "جرجا",
+  "جهينه": "جهينه",
+  "ساقلتة": "ساقلتة",
+  "طما": "طما",
+  "طهطا": "طهطا",
+
+  // قنا
+  "قنا": "قنا",
+  "قنا الجديده": "قنا الجديده",
+  "نجع حمادي": "نجع حمادي",
+  "دشنا": "دشنا",
+  "قوص": "قوص",
+  "نقاده": "نقاده",
+  "ابو تشت": "ابو تشت",
+  "الوقف": "الوقف",
+  "فرشوط": "فرشوط",
+
+  // الأقصر
+  "الاقصر": "الاقصر",
+  "الاقصر الجديده": "الاقصر الجديده",
+  "الكرنك": "الاقصر",
+  "الطيبه": "الطيبه",
+  "الزينيه": "الزينيه",
+  "البياضيه": "البياضيه",
+  "اسنا": "اسنا",
+  "ارمنت": "ارمنت",
+  "القرنه": "القرنه",
+
+  // أسوان
+  "اسوان": "اسوان",
+  "اسوان الجديده": "اسوان الجديده",
+  "كوم امبو": "كوم امبو",
+  "ادفو": "ادفو",
+  "دراو": "دراو",
+  "نصر النوبه": "نصر النوبه",
+  "ابو سمبل": "ابو سمبل",
+
+  // البحر الأحمر
+  "الغردقه": "الغردقه",
+  "الدهار": "الغردقه",
+  "الممشا": "الغردقه",
+  "الجونه": "الغردقه",
+  "سفاجا": "سفاجا",
+  "القصير": "القصير",
+  "مرسي علم": "مرسي علم",
+  "راس غارب": "راس غارب",
+  "شلاتين": "شلاتين",
+  "حلايب": "حلايب",
+
+  // الوادي الجديد
+  "الخارجه": "الخارجه",
+  "الداخله": "الداخله",
+  "الفرافره": "الفرافره",
+  "باريس": "باريس",
+  "بلاط": "بلاط",
+
+  // مطروح
+  "مرسي مطروح": "مرسي مطروح",
+  "مطروح": "مرسي مطروح",
+  "العلمين": "العلمين",
+  "العلمين الجديده": "العلمين الجديده",
+  "الساحل الشمالي": "العلمين",
+  "مارينا": "العلمين",
+  "الحمام": "الحمام",
+  "الضبعه": "الضبعه",
+  "السلوم": "السلوم",
+  "سيوه": "سيوه",
+  "سيدي براني": "سيدي براني",
+  "النجيله": "النجيله",
+
+  // شمال سيناء
+  "العريش": "العريش",
+  "الشيخ زويد": "الشيخ زويد",
+  "رفح": "رفح",
+  "بئر العبد": "بئر العبد",
+  "الحسنه": "الحسنه",
+  "نخل": "نخل",
+
+  // جنوب سيناء
+  "الطور": "الطور",
+  "طور سيناء": "الطور",
+  "شرم الشيخ": "شرم الشيخ",
+  "دهب": "دهب",
+  "نويبع": "نويبع",
+  "طابا": "طابا",
+  "سانت كاترين": "سانت كاترين",
+  "ابو رديس": "ابو رديس",
+  "ابو زنيمه": "ابو زنيمه",
+  "راس سدر": "راس سدر"
+};
+
+
+
 function resolveOrderCourierCommission(order) {
   if (!order) return 0;
 
@@ -680,8 +1066,26 @@ function resolveOrderCourierCommission(order) {
     if (!Number.isNaN(num) && num > 0) return num;
   }
 
-  // 2. البحث في جدول عمولات المناديب
-  const courierRates = getCourierRatesList();
+  // 2. جلب جدول عمولات المناديب
+  const courierRates =
+    typeof getCourierRatesList === "function" ? getCourierRatesList() : [];
+  if (!Array.isArray(courierRates) || courierRates.length === 0) return 0;
+
+  const normalizeText =
+    typeof normalizeLocationText === "function"
+      ? normalizeLocationText
+      : (v) =>
+          (v || "")
+            .toString()
+            .trim()
+            .toLowerCase()
+            .replace(/^محافظة\s+/u, "")
+            .replace(/[أإآا]/g, "ا")
+            .replace(/ى/g, "ي")
+            .replace(/ة/g, "ه")
+            .replace(/\s+/g, " ")
+            .trim();
+
   const rawCity =
     order.city ||
     order.governorate ||
@@ -695,69 +1099,142 @@ function resolveOrderCourierCommission(order) {
     order.district ||
     order.zone ||
     order.destRegion ||
-    order.address ||
     "";
+  const rawAddress = order.address || order.street || "";
+  const rawShipType = normalizeText(
+    order.shippingType || order.deliveryType || order.type || ""
+  );
 
-  const cNorm = normalizeLocationText(rawCity);
-  const rNorm = normalizeLocationText(rawRegion);
+  const cNorm = normalizeText(rawCity);
+  let rNorm = normalizeText(rawRegion);
+  const addrNorm = normalizeText(rawAddress);
+  const combinedLocationText = `${rNorm} ${addrNorm}`.trim();
 
-  if (Array.isArray(courierRates) && courierRates.length > 0) {
-    const getRateNum = (item) => {
-      const v =
-        item.courierPrice ??
-        item.courierCommission ??
-        item.commission ??
-        item.price ??
-        item.rate ??
-        item.amount;
-      const n = Number(v);
-      return Number.isNaN(n) ? null : n;
-    };
+  // استنتاج المنطقة من العنوان إذا لم يكن حقل المنطقة محدداً
+  if (!rNorm && addrNorm) {
+    rNorm = addrNorm;
+  }
 
-    let match = null;
+  // تطبيق خريطة الأحياء الفرعية (COURIER_SUBZONE_ALIASES) لتحديد المنطقة الرئيسية
+  let resolvedAliasRegion = "";
+  const aliasesMap =
+    typeof COURIER_SUBZONE_ALIASES !== "undefined" && COURIER_SUBZONE_ALIASES
+      ? COURIER_SUBZONE_ALIASES
+      : {};
 
-    if (cNorm && rNorm) {
-      match = courierRates.find(item => {
-        const iCity = normalizeLocationText(item.city || item.governorate || item.gov || "");
-        const iRegion = normalizeLocationText(item.region || item.area || item.district || item.zone || "");
-        return iCity === cNorm && iRegion && iRegion === rNorm;
-      });
+  for (const [aliasKey, mainRegion] of Object.entries(aliasesMap)) {
+    const aliasNorm = normalizeText(aliasKey);
+    if (!aliasNorm) continue;
 
-      if (!match) {
-        match = courierRates.find(item => {
-          const iCity = normalizeLocationText(item.city || item.governorate || item.gov || "");
-          const iRegion = normalizeLocationText(item.region || item.area || item.district || item.zone || "");
-          return iCity === cNorm && iRegion && (rNorm.includes(iRegion) || iRegion.includes(rNorm));
-        });
-      }
+    // مطابقة كلمة كاملة أو جزء واضح داخل نص العنوان/المنطقة
+    const hasAlias =
+      rNorm === aliasNorm ||
+      combinedLocationText.includes(aliasNorm);
+
+    if (hasAlias) {
+      resolvedAliasRegion = normalizeText(mainRegion);
+      break;
     }
+  }
 
-    // لو المحافظة مش موجودة في الأوردر لكن المنطقة مطابقة (زي "حلوان")
-    if (!match && rNorm) {
-      match = courierRates.find(item => {
-        const iRegion = normalizeLocationText(item.region || item.area || item.district || item.zone || "");
-        return iRegion && (rNorm === iRegion || rNorm.includes(iRegion));
-      });
-    }
+  const targetRegions = [];
+  if (resolvedAliasRegion) targetRegions.push(resolvedAliasRegion);
+  if (rNorm && !targetRegions.includes(rNorm)) targetRegions.push(rNorm);
 
-    // لو المحافظة مطابقة ومنطقة عامة
-    if (!match && cNorm) {
-      match = courierRates.find(item => {
-        const iCity = normalizeLocationText(item.city || item.governorate || item.gov || "");
-        const iRegion = normalizeLocationText(item.region || item.area || item.district || item.zone || "");
-        return iCity === cNorm && (!iRegion || iRegion.includes("عام") || iRegion.includes("كل"));
-      });
-    }
+  const getRateNum = (item) => {
+    const v =
+      item.courierPrice ??
+      item.courierCommission ??
+      item.commission ??
+      item.price ??
+      item.rate ??
+      item.amount;
+    const n = Number(v);
+    return Number.isNaN(n) ? null : n;
+  };
 
-    if (match) {
-      const rateVal = getRateNum(match);
-      if (rateVal !== null && rateVal >= 0) return rateVal;
+  const preferMatchingType = (candidates) => {
+    if (!Array.isArray(candidates) || candidates.length === 0) return null;
+    if (rawShipType) {
+      const exactType = candidates.find(
+        (item) => normalizeText(item.shippingType || item.deliveryType || "") === rawShipType
+      );
+      if (exactType) return exactType;
     }
+    const normalType = candidates.find((item) => {
+      const t = normalizeText(item.shippingType || item.deliveryType || "");
+      return !t || t === "عادي" || t === "normal";
+    });
+    return normalType || candidates[0];
+  };
+
+  let match = null;
+
+  // أ) تطابق المحافظة + المنطقة (أو المنطقة المستنتجة من الـ alias) بدقة
+  if (cNorm && targetRegions.length > 0) {
+    const exactMatches = courierRates.filter((item) => {
+      const iCity = normalizeText(item.city || item.governorate || item.gov || "");
+      const iRegion = normalizeText(
+        item.region || item.area || item.district || item.zone || ""
+      );
+      return iCity === cNorm && iRegion && targetRegions.includes(iRegion);
+    });
+    match = preferMatchingType(exactMatches);
+  }
+
+  // ب) تطابق المحافظة + احتواء المنطقة داخل العنوان/المنطقة أو العكس
+  if (!match && cNorm && combinedLocationText) {
+    const partialMatches = courierRates.filter((item) => {
+      const iCity = normalizeText(item.city || item.governorate || item.gov || "");
+      const iRegion = normalizeText(
+        item.region || item.area || item.district || item.zone || ""
+      );
+      if (iCity !== cNorm || !iRegion) return false;
+      return (
+        combinedLocationText.includes(iRegion) ||
+        targetRegions.some((tr) => iRegion.includes(tr) || tr.includes(iRegion))
+      );
+    });
+    match = preferMatchingType(partialMatches);
+  }
+
+  // ج) إذا لم تكن المحافظة محددة في الأوردر، نطابق المنطقة فقط
+  if (!match && !cNorm && targetRegions.length > 0) {
+    const regionOnlyMatches = courierRates.filter((item) => {
+      const iRegion = normalizeText(
+        item.region || item.area || item.district || item.zone || ""
+      );
+      return (
+        iRegion &&
+        (targetRegions.includes(iRegion) ||
+          targetRegions.some((tr) => tr.includes(iRegion) || iRegion.includes(tr)))
+      );
+    });
+    match = preferMatchingType(regionOnlyMatches);
+  }
+
+  // د) سعر عام للمحافظة (منطقة فارغة أو "عام" / "كل")
+  if (!match && cNorm) {
+    const cityGeneralMatches = courierRates.filter((item) => {
+      const iCity = normalizeText(item.city || item.governorate || item.gov || "");
+      const iRegion = normalizeText(
+        item.region || item.area || item.district || item.zone || ""
+      );
+      return (
+        iCity === cNorm &&
+        (!iRegion || iRegion.includes("عام") || iRegion.includes("كل"))
+      );
+    });
+    match = preferMatchingType(cityGeneralMatches);
+  }
+
+  if (match) {
+    const rateVal = getRateNum(match);
+    if (rateVal !== null && rateVal >= 0) return rateVal;
   }
 
   return 0;
 }
-
 function getRequiredSettlementAmount() {
   const { companyShare } = calculateCourierFinancialSummary();
   return companyShare;
