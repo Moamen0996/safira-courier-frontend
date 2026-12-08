@@ -386,6 +386,91 @@ function updateStats() {
   document.getElementById("ordersCountTab").innerText = list.length;
 }
 
+async function fetchLatestStatusRules() {
+  const apiBase = String(window.API_BASE || window.BACKEND_URL || "").replace(/\/+$/, "");
+  let rules = null;
+
+  if (apiBase) {
+    try {
+      const resRates = await fetch(`${apiBase}/rates`, { cache: "no-store" });
+      if (resRates.ok) {
+        const dataRates = await resRates.json();
+        if (Array.isArray(dataRates?.statusRules)) {
+          rules = dataRates.statusRules;
+        }
+      }
+    } catch (_) {}
+
+    if (!Array.isArray(rules)) {
+      try {
+        const resSync = await fetch(`${apiBase}/sync`, { cache: "no-store" });
+        if (resSync.ok) {
+          const dataSync = await resSync.json();
+          if (Array.isArray(dataSync?.statusRules)) {
+            rules = dataSync.statusRules;
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (Array.isArray(rules)) {
+    window.appData = Object.assign({}, window.appData || {}, { statusRules: rules });
+    window.adminStatusRules = rules;
+    try {
+      localStorage.setItem("safira_status_rules", JSON.stringify(rules));
+    } catch (_) {}
+    return rules;
+  }
+
+  return typeof getAllStatusRules === "function" ? getAllStatusRules() : [];
+}
+
+function confirmCourierOrderReceipt(orderId) {
+  const order = (Array.isArray(ordersData) ? ordersData : []).find(o => String(o.id) === String(orderId));
+  if (!order) return;
+
+  order.warehouseReceived = true;
+  order.receivedAt = new Date().toISOString();
+  if (typeof pushOrderStatusToServer === "function") {
+    pushOrderStatusToServer(order);
+  }
+  if (typeof showToast === "function") {
+    showToast(`تم تأكيد استلام البوليصة (${order.waybill || order.id})`, "success");
+  }
+  renderAll();
+}
+
+function submitOrderReturnToWarehouse(orderId) {
+  const order = (Array.isArray(ordersData) ? ordersData : []).find(o => String(o.id) === String(orderId));
+  if (!order) return;
+
+  const safeKey = String(orderId).replace(/[^a-zA-Z0-9_-]/g, "_");
+  const receiverInput = document.getElementById(`returnReceiverInput_${safeKey}`);
+  const receiverName = String(receiverInput?.value || "").trim();
+
+  if (!receiverName) {
+    if (typeof showToast === "function") {
+      showToast("من فضلك اكتب أو اختر اسم موظف المخزن المستلم", "error");
+    }
+    receiverInput?.focus();
+    return;
+  }
+
+  order.warehouseReturnStatus = "pending_admin_approval";
+  order.returnAssignedToWarehouse = true;
+  order.warehouseReceiverName = receiverName;
+  order.returnSubmittedAt = new Date().toISOString();
+
+  if (typeof pushOrderStatusToServer === "function") {
+    pushOrderStatusToServer(order);
+  }
+  if (typeof showToast === "function") {
+    showToast(`تم إرسال المرتجع (${order.waybill || order.id}) للمخزن باسم (${receiverName})`, "success");
+  }
+  renderAll();
+}
+
 function getPendingReceiveOrdersList() {
   const list = Array.isArray(ordersData) ? ordersData : [];
   return list.filter(o => !o.warehouseReceived);
@@ -393,13 +478,77 @@ function getPendingReceiveOrdersList() {
 
 function getPendingReturnOrdersList() {
   const list = Array.isArray(ordersData) ? ordersData : [];
-  if (typeof isWarehouseReturnStatus === "function") {
-    return list.filter(o => isWarehouseReturnStatus(o));
+  return list.filter(o => {
+    const isReturn = typeof isWarehouseReturnStatus === "function"
+      ? isWarehouseReturnStatus(o)
+      : (o.status === "مرتجع" || o.status === "رفض وتهرب" || o.status === "رفض بعد الوصول");
+    const alreadySubmitted =
+      o.warehouseReturnStatus === "returned_confirmed" ||
+      o.warehouseReturnStatus === "pending_admin_approval" ||
+      Boolean(o.returnAssignedToWarehouse);
+    return isReturn && !alreadySubmitted;
+  });
+}
+
+function renderWarehouseOperations() {
+  const receiveContainer = document.getElementById("warehouseReceiveGrid");
+  const returnContainer = document.getElementById("warehouseReturnGrid");
+
+  const pendingReceiveOrders = getPendingReceiveOrdersList();
+  const returnOrders = getPendingReturnOrdersList();
+
+  if (receiveContainer) {
+    if (!pendingReceiveOrders.length) {
+      receiveContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد بوليصات معلقة للاستلام</div>`;
+    } else {
+      receiveContainer.innerHTML = pendingReceiveOrders.map(o => `
+        <div class="p-4 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-3">
+          <div>
+            <div class="font-black text-slate-900 text-sm">${o.waybill || o.id}</div>
+            <div class="text-xs text-slate-500">${o.customerName || "-"} • ${o.governorate || "-"}</div>
+            <div class="text-[11px] font-bold text-blue-700 mt-1">الحالة: ${o.status || "جديد"}</div>
+          </div>
+          <button type="button" onclick="confirmCourierOrderReceipt('${o.id}')" data-allow-rapid="true"
+            class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shrink-0">
+            تأكيد الاستلام
+          </button>
+        </div>
+      `).join("");
+    }
   }
-  return list.filter(o =>
-    (o.status === "مرتجع" || o.status === "رفض وتهرب" || o.status === "رفض بعد الوصول") &&
-    o.warehouseReturnStatus !== "returned_confirmed"
-  );
+
+  if (returnContainer) {
+    if (!returnOrders.length) {
+      returnContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد مرتجعات للمخزن</div>`;
+    } else {
+      returnContainer.innerHTML = returnOrders.map(o => {
+        const safeKey = String(o.id).replace(/[^a-zA-Z0-9_-]/g, "_");
+        return `
+          <div class="p-4 rounded-xl border border-amber-200 bg-amber-50/40 space-y-3">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="font-black text-slate-900 text-sm">${o.waybill || o.id}</div>
+                <div class="text-xs text-slate-600">${o.customerName || "-"} • ${o.governorate || "-"}</div>
+              </div>
+              <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800">${o.status || "مرتجع"}</span>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <input type="text" id="returnReceiverInput_${safeKey}" value="${o.warehouseReceiverName || ""}"
+                placeholder="اسم موظف المخزن المستلم..."
+                class="flex-1 text-xs px-3 py-2 rounded-xl border border-slate-300 bg-white" />
+              <button type="button" onclick="submitOrderReturnToWarehouse('${o.id}')" data-allow-rapid="true"
+                class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black shrink-0">
+                إسناد للمخزن
+              </button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+
+  updateBadges();
 }
 
 function updateBadges() {
@@ -549,47 +698,7 @@ function confirmPostponeDate() {
   renderAll();
 }
 
-function renderWarehouseOperations() {
-  const receiveContainer = document.getElementById("warehouseReceiveGrid");
-  const returnContainer = document.getElementById("warehouseReturnGrid");
 
-  const pendingReceiveOrders = getPendingReceiveOrdersList();
-  const returnOrders = getPendingReturnOrdersList();
-
-  if (receiveContainer) {
-    if (!pendingReceiveOrders.length) {
-      receiveContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد بوليصات معلقة للاستلام</div>`;
-    } else {
-      receiveContainer.innerHTML = pendingReceiveOrders.map(o => `
-        <div class="p-4 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-3">
-          <div>
-            <div class="font-black text-slate-900 text-sm">${o.waybill || o.id}</div>
-            <div class="text-xs text-slate-500">${o.customerName || "-"} • ${o.governorate || "-"}</div>
-          </div>
-          <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">${o.status || "جديد"}</span>
-        </div>
-      `).join("");
-    }
-  }
-
-  if (returnContainer) {
-    if (!returnOrders.length) {
-      returnContainer.innerHTML = `<div class="col-span-full p-4 text-center text-slate-400 bg-slate-50 rounded-xl">لا توجد مرتجعات للمخزن</div>`;
-    } else {
-      returnContainer.innerHTML = returnOrders.map(o => `
-        <div class="p-4 rounded-xl border border-amber-200 bg-amber-50/40 flex items-center justify-between gap-3">
-          <div>
-            <div class="font-black text-slate-900 text-sm">${o.waybill || o.id}</div>
-            <div class="text-xs text-slate-600">${o.customerName || "-"} • ${o.governorate || "-"}</div>
-          </div>
-          <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800">${o.status || "مرتجع"}</span>
-        </div>
-      `).join("");
-    }
-  }
-
-  updateBadges();
-}
 
 function getDeliveredOrderCommission(o) {
   if (typeof resolveOrderCourierCommission === "function") {
