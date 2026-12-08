@@ -471,9 +471,32 @@ function submitOrderReturnToWarehouse(orderId) {
   renderAll();
 }
 
+function isOrderFinalOrActionedStatus(status) {
+  const key = typeof normalizeStatusKey === "function"
+    ? normalizeStatusKey(status || "")
+    : String(status || "").trim().toLowerCase();
+
+  return new Set([
+    "تم التسليم",
+    "مرتجع",
+    "رفض بعد الوصول",
+    "رفض وتهرب"
+  ]).has(String(status || "").trim()) || [
+    "تم التسليم",
+    "مرتجع",
+    "رفض بعد الوصول",
+    "رفض وتهرب"
+  ].some(s => (typeof normalizeStatusKey === "function" ? normalizeStatusKey(s) : s) === key);
+}
+
 function getPendingReceiveOrdersList() {
   const list = Array.isArray(ordersData) ? ordersData : [];
-  return list.filter(o => !o.warehouseReceived);
+  return list.filter(o => {
+    if (o.warehouseReceived === true) return false;
+    // لو الأوردر نزل عليه حالة بالفعل أو تم العمل عليه لا يظهر في بانتظار الاستلام من المخزن
+    if (isOrderFinalOrActionedStatus(o.status)) return false;
+    return true;
+  });
 }
 
 function getPendingReturnOrdersList() {
@@ -482,11 +505,31 @@ function getPendingReturnOrdersList() {
     const isReturn = typeof isWarehouseReturnStatus === "function"
       ? isWarehouseReturnStatus(o)
       : (o.status === "مرتجع" || o.status === "رفض وتهرب" || o.status === "رفض بعد الوصول");
+
     const alreadySubmitted =
       o.warehouseReturnStatus === "returned_confirmed" ||
       o.warehouseReturnStatus === "pending_admin_approval" ||
       Boolean(o.returnAssignedToWarehouse);
+
     return isReturn && !alreadySubmitted;
+  });
+}
+
+function getRuleDrivenFinancialOrders() {
+  const list = Array.isArray(ordersData) ? ordersData : [];
+  return list.filter(o => {
+    if (o.status === "تم التسليم") return true;
+    const rule = typeof findStatusRule === "function" ? findStatusRule(o.status) : null;
+    if (!rule) return false;
+    return (
+      rule.courierCommissionType === "table" ||
+      rule.collectionType === "shipping_table" ||
+      rule.collectionType === "fixed" ||
+      rule.collectionType === "percentage" ||
+      rule.collectionType === "order_amount" ||
+      Number(o.collectedAmount || 0) > 0 ||
+      Number(o.courierCommission || 0) > 0
+    );
   });
 }
 
