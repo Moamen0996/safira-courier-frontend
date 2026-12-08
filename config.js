@@ -4,11 +4,30 @@ window.SAFIRA_CONFIG = {
   LOCATION_ENDPOINT: "https://safira-logistic.vercel.app/api/courier-location"
 };
 
+function normalizeCourierApiUrl(endpoint) {
+  const raw = String(endpoint || "").trim();
+  if (/^https?:\/\//i.test(raw)) {
+    return raw.replace(/\/api\/api\//gi, "/api/");
+  }
+
+  const cleanBase = String(window.SAFIRA_CONFIG?.API_BASE_URL || "https://safira-logistic.vercel.app")
+    .replace(/\/+$/, "");
+  let cleanEndpoint = raw.replace(/^\/+/, "");
+
+  if (!cleanEndpoint) {
+    return `${cleanBase}/api`;
+  }
+
+  if (!/^api(\/|$)/i.test(cleanEndpoint)) {
+    cleanEndpoint = `api/${cleanEndpoint}`;
+  }
+
+  return `${cleanBase}/${cleanEndpoint}`.replace(/\/api\/api\//gi, "/api/");
+}
+
 window.apiRequest = async function(endpoint, options = {}) {
   try {
-    const cleanBase = String(window.SAFIRA_CONFIG.API_BASE_URL || "").replace(/\/+$/, "");
-    const cleanEndpoint = String(endpoint || "").replace(/^\/+/, "");
-    const url = `${cleanBase}/${cleanEndpoint}`;
+    const url = normalizeCourierApiUrl(endpoint);
 
     const method = (options.method || "GET").toUpperCase();
     const headers = { ...(options.headers || {}) };
