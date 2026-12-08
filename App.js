@@ -1976,6 +1976,10 @@ document.addEventListener("DOMContentLoaded", async () => {
           await syncCourierCloudDataBeforeOpen(currentCourier);
         }
 
+        if (typeof fetchLatestStatusRules === "function") {
+          await fetchLatestStatusRules();
+        }
+
         if (typeof applyCourierSessionUI === "function") {
           applyCourierSessionUI(currentCourier);
         }
@@ -1985,7 +1989,13 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
 
         if (typeof syncCourierShipmentsFromServer === "function") {
-          syncCourierShipmentsFromServer();
+          await syncCourierShipmentsFromServer();
+          if (typeof fetchLatestStatusRules === "function") {
+            await fetchLatestStatusRules();
+          }
+          if (typeof renderAll === "function") {
+            renderAll();
+          }
         }
       }
     }
@@ -1993,7 +2003,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     console.error("DOMContentLoaded courier init error:", err);
   }
 });
-
 
 function getCourierApiBaseUrl() {
   if (typeof API_BASE_URL !== "undefined" && API_BASE_URL) {
