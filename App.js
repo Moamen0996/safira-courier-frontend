@@ -1716,20 +1716,7 @@ function normalizeStatusKey(val) {
     .replace(/\s+/g, " ");
 }
 
-function getAllStatusRules() {
-  const sources = [];
-  if (Array.isArray(window.appData?.statusRules)) sources.push(window.appData.statusRules);
-  if (Array.isArray(window.adminStatusRules)) sources.push(window.adminStatusRules);
-  try {
-    const localRules = JSON.parse(localStorage.getItem("safira_status_rules") || "null");
-    if (Array.isArray(localRules)) sources.push(localRules);
-  } catch (_) {}
 
-  for (const list of sources) {
-    if (Array.isArray(list) && list.length > 0) return list;
-  }
-  return [];
-}
 
 function findStatusRule(statusName) {
   const key = normalizeStatusKey(statusName);
