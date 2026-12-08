@@ -1235,6 +1235,260 @@ function resolveOrderCourierCommission(order) {
 
   return 0;
 }
+
+
+window.__SAFIRA_STATUS_RULES__ = window.__SAFIRA_STATUS_RULES__ || [];
+
+function extractStatusRulesArray(payload) {
+  if (!payload) return [];
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload.statusRules)) return payload.statusRules;
+  if (Array.isArray(payload.rules)) return payload.rules;
+  if (Array.isArray(payload.data?.statusRules)) return payload.data.statusRules;
+  if (Array.isArray(payload.data?.rules)) return payload.data.rules;
+  return [];
+}
+
+function getCourierStatusRulesList() {
+  if (Array.isArray(window.__SAFIRA_STATUS_RULES__) && window.__SAFIRA_STATUS_RULES__.length > 0) {
+    return window.__SAFIRA_STATUS_RULES__;
+  }
+  if (Array.isArray(window._cachedStatusRules) && window._cachedStatusRules.length > 0) {
+    return window._cachedStatusRules;
+  }
+  if (Array.isArray(window.appData?.statusRules) && window.appData.statusRules.length > 0) {
+    return window.appData.statusRules;
+  }
+  try {
+    const cached = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
+    if (Array.isArray(cached.statusRules) && cached.statusRules.length > 0) {
+      window.__SAFIRA_STATUS_RULES__ = cached.statusRules;
+      window._cachedStatusRules = cached.statusRules;
+      return cached.statusRules;
+    }
+  } catch {}
+  return [];
+}
+
+function normalizeStatusKey(val) {
+  return String(val || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآا]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/\s+/g, " ");
+}
+
+function findMatchingStatusRule(orderStatus) {
+  const target = normalizeStatusKey(orderStatus);
+  if (!target) return null;
+  const rules = getCourierStatusRulesList();
+  if (!Array.isArray(rules) || rules.length === 0) return null;
+
+  // 1. تطابق مباشر مع اسم الحالة أو مفتاحها
+  let rule = rules.find((r) => {
+    if (!r || r.enabled === false || r.active === false) return false;
+    const keys = [r.statusName, r.status, r.name, r.label, r.key].filter(Boolean);
+    return keys.some((k) => normalizeStatusKey(k) === target);
+  });
+
+  // 2. تطابق جزئي واضح إذا لم يوجد تطابق مباشر
+  if (!rule) {
+    rule = rules.find((r) => {
+      if (!r || r.enabled === false || r.active === false) return false;
+      const keys = [r.statusName, r.status, r.name, r.label, r.key].filter(Boolean);
+      return keys.some((k) => {
+        const nk = normalizeStatusKey(k);
+        return nk && (target.includes(nk) || nk.includes(target));
+      });
+    });
+  }
+
+  return rule || null;
+}
+
+function getFallbackRuleForStatus(statusText) {
+  const s = normalizeStatusKey(statusText);
+  const isDelivered = s === "تم التسليم" || s === "مسلم" || s === "delivered";
+  const isPostArrival =
+    s.includes("رفض بعد الوصول") ||
+    s.includes("رفض عند الاستلام") ||
+    s.includes("تهرب") ||
+    s.includes("رفض وتهرب");
+  const isReturn = isPostArrival || s === "مرتجع" || s.includes("مرتجع") || s === "returned";
+
+  if (isDelivered) {
+    return {
+      statusName: statusText,
+      collectionType: "order_amount", // تحصيل مبلغ الأوردر
+      courierCommissionType: "table", // حسب جدول عمولات المناديب
+      merchantShippingType: "full", // خصم كامل الشحن على التاجر
+      warehouseAction: "none",
+      damageTarget: "none",
+      damageAmountType: "none"
+    };
+  }
+
+  if (isPostArrival) {
+    return {
+      statusName: statusText,
+      collectionType: "zero",
+      courierCommissionType: "table", // يستحق عمولة المندوب من جدول العمولات
+      merchantShippingType: "full", // يُحتسب الشحن على التاجر
+      warehouseAction: "return_to_warehouse", // يظهر في تسليم المرتجعات للمخزن
+      damageTarget: "none",
+      damageAmountType: "none"
+    };
+  }
+
+  if (isReturn) {
+    return {
+      statusName: statusText,
+      collectionType: "zero",
+      courierCommissionType: "zero",
+      merchantShippingType: "none",
+      warehouseAction: "return_to_warehouse",
+      damageTarget: "none",
+      damageAmountType: "none"
+    };
+  }
+
+  return {
+    statusName: statusText,
+    collectionType: "zero",
+    courierCommissionType: "zero",
+    merchantShippingType: "none",
+    warehouseAction: "none",
+    damageTarget: "none",
+    damageAmountType: "none"
+  };
+}
+
+function evaluateOrderByStatusRule(order) {
+  const orderAmount = Number(order?.amount ?? order?.cod ?? order?.total ?? 0) || 0;
+  const shippingFee = Number(order?.shippingFee ?? order?.shipping ?? order?.deliveryFee ?? 0) || 0;
+  const tableCourierRate =
+    typeof resolveOrderCourierCommission === "function"
+      ? Number(resolveOrderCourierCommission(order) || 0)
+      : 0;
+
+  const matchedRule = findMatchingStatusRule(order?.status);
+  const fallbackRule = getFallbackRuleForStatus(order?.status);
+  const rule = Object.assign({}, fallbackRule, matchedRule || {});
+
+  const clampPct = (val) => {
+    const n = Number(val);
+    if (Number.isNaN(n)) return 0;
+    return Math.min(100, Math.max(1, n));
+  };
+
+  // 1. حساب التحصيل من العميل
+  let collectedAmount = 0;
+  const cType = String(rule.collectionType || "zero");
+  if (cType === "order_amount") {
+    collectedAmount = orderAmount;
+  } else if (cType === "shipping_table") {
+    collectedAmount = shippingFee;
+  } else if (cType === "fixed") {
+    collectedAmount = Number(rule.collectionFixedAmount ?? 0) || 0;
+  } else if (cType === "percentage") {
+    const pct = clampPct(rule.collectionPercentage);
+    const basis = rule.collectionBasis === "shipping" ? shippingFee : orderAmount;
+    collectedAmount = (basis * pct) / 100;
+  } else if (cType === "zero") {
+    collectedAmount = 0;
+  }
+
+  // 2. حساب عمولة المندوب
+  let courierCommission = 0;
+  const mType = String(rule.courierCommissionType || "zero");
+  if (mType === "table") {
+    courierCommission = tableCourierRate;
+  } else if (mType === "fixed") {
+    courierCommission = Number(rule.courierFixedAmount ?? 0) || 0;
+  } else if (mType === "percentage") {
+    const pct = clampPct(rule.courierPercentage);
+    const basis =
+      rule.courierBasis === "collected"
+        ? collectedAmount
+        : rule.courierBasis === "order"
+        ? orderAmount
+        : shippingFee;
+    courierCommission = (basis * pct) / 100;
+  } else if (mType === "zero") {
+    courierCommission = 0;
+  }
+
+  // 3. حساب شحن التاجر
+  let merchantShippingCharge = 0;
+  const sType = String(rule.merchantShippingType || "none");
+  if (sType === "full") {
+    merchantShippingCharge = shippingFee;
+  } else if (sType === "percentage") {
+    const pct = clampPct(rule.merchantShippingPercentage);
+    merchantShippingCharge = (shippingFee * pct) / 100;
+  } else {
+    merchantShippingCharge = 0;
+  }
+
+  // 4. حساب التوالف (إن وجدت)
+  let damageAmount = 0;
+  const damageTarget = String(rule.damageTarget || "none");
+  if (damageTarget !== "none") {
+    if (rule.damageAmountType === "fixed") {
+      damageAmount = Number(rule.damageFixedAmount ?? 0) || 0;
+    } else if (rule.damageAmountType === "percentage") {
+      const pct = clampPct(rule.damagePercentage);
+      damageAmount = (orderAmount * pct) / 100;
+    } else {
+      damageAmount = orderAmount; // قيمة الأوردر كاملة افتراضياً
+    }
+  }
+
+  const courierDamageDeduction = damageTarget === "courier" ? damageAmount : 0;
+  const merchantDamageDeduction = damageTarget === "merchant" ? damageAmount : 0;
+  const companyDamageDeduction = damageTarget === "company" ? damageAmount : 0;
+
+  // صافي مستحقات/عهدة الشركة من حركة هذا الأوردر
+  // (المحصّل - عمولة المندوب - خصم تلف على الشركة إن وُجد)
+  const netCompanyAmount = collectedAmount - courierCommission - companyDamageDeduction;
+
+  // صافي ما يخص المندوب (عمولته - أي تلف مسجل على المندوب)
+  const netCourierCommission = courierCommission - courierDamageDeduction;
+
+  const requiresWarehouseReturn =
+    String(rule.warehouseAction || "none") === "return_to_warehouse";
+
+  const hasFinancialImpact =
+    collectedAmount > 0 ||
+    courierCommission > 0 ||
+    merchantShippingCharge > 0 ||
+    damageAmount > 0 ||
+    requiresWarehouseReturn;
+
+  return {
+    rule,
+    collectedAmount,
+    courierCommission,
+    netCourierCommission,
+    merchantShippingCharge,
+    damageTarget,
+    damageAmount,
+    courierDamageDeduction,
+    merchantDamageDeduction,
+    companyDamageDeduction,
+    netCompanyAmount,
+    requiresWarehouseReturn,
+    hasFinancialImpact
+  };
+}
+
+
+
+
+
+
 function getRequiredSettlementAmount() {
   const { companyShare } = calculateCourierFinancialSummary();
   return companyShare;
@@ -1602,9 +1856,22 @@ async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
     courierPricing: fetchedRates
   });
 }
+
+const fetchedStatusRules =
+  (extractStatusRulesArray(ratesRes) || []).length > 0
+    ? extractStatusRulesArray(ratesRes)
+    : (typeof syncFallback !== "undefined" ? (extractStatusRulesArray(syncFallback) || []) : []);
+
+if (Array.isArray(fetchedStatusRules) && fetchedStatusRules.length > 0) {
+  window.__SAFIRA_STATUS_RULES__ = fetchedStatusRules;
+  window._cachedStatusRules = fetchedStatusRules;
+  window.appData = Object.assign({}, window.appData || {}, {
+    statusRules: fetchedStatusRules
+  });
+}
     
     try {
-      const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
+     const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
       const nextCache = {
         ...prevCache,
         orders: fetchedOrders,
@@ -1614,6 +1881,9 @@ async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
         courierPricing: (Array.isArray(fetchedRates) && fetchedRates.length > 0)
           ? fetchedRates
           : (prevCache.courierPricing || []),
+        statusRules: (Array.isArray(fetchedStatusRules) && fetchedStatusRules.length > 0)
+          ? fetchedStatusRules
+          : (prevCache.statusRules || []),
         lastCourierSyncAt: new Date().toISOString()
       };
       localStorage.setItem("app_shipping_data", JSON.stringify(nextCache));
