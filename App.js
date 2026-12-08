@@ -51,52 +51,7 @@ function applyCourierSessionUI(courier) {
 }
 
 
-function calculateCourierFinancialSummary() {
-  const list = Array.isArray(ordersData) ? ordersData : [];
-  const delivered = list.filter(o => String(o.status || "").trim() === "تم التسليم");
 
-  const totalCollected = delivered.reduce(
-    (sum, o) => sum + (Number(o.amount ?? o.cod ?? 0) || 0),
-    0
-  );
-
-  const totalCommission = delivered.reduce(
-    (sum, o) => sum + resolveOrderCourierCommission(o),
-    0
-  );
-
-  // العهدة المستحقة للشركة من الأوردرات المسلمة
-  const grossCustody = delivered.reduce((sum, o) => {
-    const amt = Number(o.amount ?? o.cod ?? 0) || 0;
-    const comm = resolveOrderCourierCommission(o);
-    return sum + Math.max(0, amt - comm);
-  }, 0);
-
-  // المبالغ التي تم ردها واعتمادها كعهدة (إن وُجد سجل لها)
-  const returnedCustody = delivered.reduce((sum, o) => {
-    if (o.custodyReturned || o.custodyApproved || o.settled) {
-      const amt = Number(o.amount ?? o.cod ?? 0) || 0;
-      const comm = resolveOrderCourierCommission(o);
-      return sum + Math.max(0, amt - comm);
-    }
-    return sum;
-  }, 0);
-
-  const remainingCustody = Math.max(0, grossCustody - returnedCustody);
-  const companyShare = remainingCustody;
-  const custodyReturned = remainingCustody === 0 && grossCustody > 0;
-
-  return {
-    deliveredOrders: delivered,
-    totalCollected,
-    totalCommission,
-    grossCustody,
-    returnedCustody,
-    remainingCustody,
-    companyShare,
-    custodyReturned
-  };
-}
 
 
 async function syncCourierShipmentsFromServer() {
