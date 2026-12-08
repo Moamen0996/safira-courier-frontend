@@ -892,15 +892,28 @@ function renderOrdersTable() {
 
   const maxAttempts = typeof MAX_ORDER_ATTEMPTS === "number" ? MAX_ORDER_ATTEMPTS : 3;
 
-  filtered.forEach(order => {
+filtered.forEach(order => {
     const currentStatus = String(order.status || "جديد");
     const currentStatusNorm = normalizeSt(currentStatus);
     const isDelivered = isDeliveredFinalStatus(currentStatus);
+    const isReturnedStatus =
+      currentStatusNorm === normalizeSt("مرتجع") || currentStatusNorm === "returned";
 
-    const isOutOfCoverage =
-      typeof isOrderCoveredByCourierRates === "function"
+    const hasCourierRatesLoaded =
+      typeof getCourierRatesList === "function" &&
+      Array.isArray(getCourierRatesList()) &&
+      getCourierRatesList().length > 0;
+
+    const isOutOfCoverage = isDelivered
+      ? false
+      : hasCourierRatesLoaded && typeof isOrderCoveredByCourierRates === "function"
         ? !isOrderCoveredByCourierRates(order)
         : Boolean(order.isOutOfCoverage || order.autoReturnedOutOfCoverage);
+
+    const isAutoReturnedOutOfCoverage =
+      !isDelivered &&
+      isOutOfCoverage &&
+      (Boolean(order.autoReturnedOutOfCoverage) || isReturnedStatus);
 
     const attemptNum =
       typeof getOrderAttemptCount === "function"
@@ -911,16 +924,16 @@ function renderOrdersTable() {
       ? true
       : typeof isOrderStatusLockedForCourier === "function"
         ? isOrderStatusLockedForCourier(order)
-        : (isOutOfCoverage || (currentStatusNorm !== "" && currentStatusNorm !== "جديد" && !order.attemptApproved));
+        : (isAutoReturnedOutOfCoverage || (currentStatusNorm !== "" && currentStatusNorm !== normalizeSt("جديد") && !order.attemptApproved));
 
-    const canReqAttempt = isDelivered || isOutOfCoverage
+    const canReqAttempt = isDelivered || isOutOfCoverage || isAutoReturnedOutOfCoverage
       ? false
       : typeof canRequestAnotherAttempt === "function"
         ? canRequestAnotherAttempt(order)
-        : (currentStatusNorm !== "" && currentStatusNorm !== "جديد" && attemptNum < maxAttempts && order.attemptRequestStatus !== "pending");
+        : (currentStatusNorm !== "" && currentStatusNorm !== normalizeSt("جديد") && attemptNum < maxAttempts && order.attemptRequestStatus !== "pending");
 
-    const isPendingAttempt = !isDelivered && !isOutOfCoverage && order.attemptRequestStatus === "pending";
-    const isMaxedOut = !isDelivered && !isOutOfCoverage && attemptNum >= maxAttempts && currentStatusNorm !== "" && currentStatusNorm !== "جديد";
+    const isPendingAttempt = !isDelivered && !isOutOfCoverage && !isAutoReturnedOutOfCoverage && order.attemptRequestStatus === "pending";
+    const isMaxedOut = !isDelivered && !isOutOfCoverage && !isAutoReturnedOutOfCoverage && attemptNum >= maxAttempts && currentStatusNorm !== "" && currentStatusNorm !== normalizeSt("جديد");
 
     const statusOptionsList = [...availableStatuses];
     const hasCurrent = statusOptionsList.some(st => normalizeSt(st) === currentStatusNorm);
@@ -939,7 +952,7 @@ function renderOrdersTable() {
       ? `<span class="inline-block mr-1.5 px-2 py-0.5 text-[11px] font-bold rounded-full bg-indigo-100 text-indigo-800">محاولة رقم ${attemptNum}</span>`
       : "";
 
-    const lockNoticeHtml = isOutOfCoverage
+  const lockNoticeHtml = isAutoReturnedOutOfCoverage
       ? `<div class="mt-1 text-[11px] font-bold text-rose-600">خارج التغطية (مرتجع تلقائي - مقفول)</div>`
       : isDelivered
         ? `<div class="mt-1 text-[11px] font-bold text-emerald-700">تم التسليم (نهائي ومقفول)</div>`
