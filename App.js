@@ -2108,10 +2108,7 @@ function evaluateOrderByStatusRule(order) {
 
 
 
-function getRequiredSettlementAmount() {
-  const { companyShare } = calculateCourierFinancialSummary();
-  return companyShare;
-}
+
 
 function openGovPaymentModal() {
   if (!currentCourier) return;
