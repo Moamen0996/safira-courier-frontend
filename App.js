@@ -188,6 +188,12 @@ function isOrderCoveredByCourierRates(order) {
 function enforceOutOfCoverageReturn(order, syncToServer = false) {
   if (!order) return false;
 
+  // حالة "تم التسليم" نهائية ولا تُحوّل لمرتجع
+  if (typeof isDeliveredFinalStatus === "function" && isDeliveredFinalStatus(order.status)) {
+    order.isOutOfCoverage = false;
+    return false;
+  }
+
   const covered = isOrderCoveredByCourierRates(order);
   if (covered) {
     order.isOutOfCoverage = false;
@@ -224,8 +230,19 @@ function applyOutOfCoverageRulesToOrders(ordersList = ordersData, syncToServer =
     if (wasOut) changedCount++;
   }
 
+  if (changedCount > 0) {
+    try {
+      const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
+      localStorage.setItem("app_shipping_data", JSON.stringify({
+        ...prevCache,
+        orders: list
+      }));
+    } catch (_) {}
+  }
+
   return changedCount;
 }
+
 
 
 async function syncCourierShipmentsFromServer() {
