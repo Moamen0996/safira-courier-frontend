@@ -613,21 +613,55 @@ function normalizeLocationText(val) {
     .trim();
 }
 
+window.__SAFIRA_COURIER_RATES__ = window.__SAFIRA_COURIER_RATES__ || [];
+window.__SAFIRA_COURIER_RATES_LOADING__ = false;
+
 function getCourierRatesList() {
-  if (Array.isArray(window.appData?.courierRates) && window.appData.courierRates.length) {
-    return window.appData.courierRates;
+  if (Array.isArray(window.__SAFIRA_COURIER_RATES__) && window.__SAFIRA_COURIER_RATES__.length > 0) {
+    return window.__SAFIRA_COURIER_RATES__;
   }
-  if (Array.isArray(window._cachedCourierRates) && window._cachedCourierRates.length) {
+  if (Array.isArray(window._cachedCourierRates) && window._cachedCourierRates.length > 0) {
     return window._cachedCourierRates;
   }
-  if (Array.isArray(window.appData?.courierPricing) && window.appData.courierPricing.length) {
+  if (Array.isArray(window.appData?.courierRates) && window.appData.courierRates.length > 0) {
+    return window.appData.courierRates;
+  }
+  if (Array.isArray(window.appData?.courierPricing) && window.appData.courierPricing.length > 0) {
     return window.appData.courierPricing;
   }
-  try {
-    const cached = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
-    if (Array.isArray(cached.courierRates) && cached.courierRates.length) return cached.courierRates;
-    if (Array.isArray(cached.courierPricing) && cached.courierPricing.length) return cached.courierPricing;
-  } catch (e) {}
+
+  // جلب تلقائي في الخلفية من /api/rates إذا كانت القائمة ما زالت فارغة
+  if (!window.__SAFIRA_COURIER_RATES_LOADING__) {
+    window.__SAFIRA_COURIER_RATES_LOADING__ = true;
+    const base = typeof getCourierApiBaseUrl === "function"
+      ? getCourierApiBaseUrl()
+      : "https://safira-logistic.vercel.app/api";
+
+    fetch(`${base}/rates`, { cache: "no-store" })
+      .then(res => res.json())
+      .then(data => {
+        const list = Array.isArray(data?.courierRates)
+          ? data.courierRates
+          : (Array.isArray(data?.data?.courierRates) ? data.data.courierRates : []);
+
+        if (list.length > 0) {
+          window.__SAFIRA_COURIER_RATES__ = list;
+          window._cachedCourierRates = list;
+          window.appData = Object.assign({}, window.appData || {}, {
+            courierRates: list,
+            courierPricing: list
+          });
+          if (typeof renderFinancials === "function") {
+            renderFinancials();
+          }
+        }
+      })
+      .catch(err => console.warn("Direct courierRates fetch error:", err))
+      .finally(() => {
+        window.__SAFIRA_COURIER_RATES_LOADING__ = false;
+      });
+  }
+
   return [];
 }
 
@@ -1084,13 +1118,14 @@ async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
     }
 
     if (Array.isArray(fetchedRates) && fetchedRates.length > 0) {
-      window._cachedCourierRates = fetchedRates;
-      window.appData = Object.assign({}, window.appData || {}, {
-        courierRates: fetchedRates,
-        courierPricing: fetchedRates
-      });
-    }
-
+  window.__SAFIRA_COURIER_RATES__ = fetchedRates;
+  window._cachedCourierRates = fetchedRates;
+  window.appData = Object.assign({}, window.appData || {}, {
+    courierRates: fetchedRates,
+    courierPricing: fetchedRates
+  });
+}
+    
     try {
       const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
       const nextCache = {
@@ -1120,13 +1155,14 @@ async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
         window.ordersData = cached.orders;
         if (typeof ordersData !== "undefined") ordersData = cached.orders;
       }
-      if (Array.isArray(cached.courierRates) && cached.courierRates.length > 0) {
-        window._cachedCourierRates = cached.courierRates;
-        window.appData = Object.assign({}, window.appData || {}, {
-          courierRates: cached.courierRates,
-          courierPricing: cached.courierRates
-        });
-      }
+     if (Array.isArray(cached.courierRates) && cached.courierRates.length > 0) {
+  window.__SAFIRA_COURIER_RATES__ = cached.courierRates;
+  window._cachedCourierRates = cached.courierRates;
+  window.appData = Object.assign({}, window.appData || {}, {
+    courierRates: cached.courierRates,
+    courierPricing: cached.courierRates
+  });
+}
     } catch (e) {}
 
     return { ok: false, error: err };
