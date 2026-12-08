@@ -458,23 +458,7 @@ function submitOrderReturnToWarehouse(orderId) {
   renderAll();
 }
 
-function isOrderFinalOrActionedStatus(status) {
-  const key = typeof normalizeStatusKey === "function"
-    ? normalizeStatusKey(status || "")
-    : String(status || "").trim().toLowerCase();
 
-  return new Set([
-    "تم التسليم",
-    "مرتجع",
-    "رفض بعد الوصول",
-    "رفض وتهرب"
-  ]).has(String(status || "").trim()) || [
-    "تم التسليم",
-    "مرتجع",
-    "رفض بعد الوصول",
-    "رفض وتهرب"
-  ].some(s => (typeof normalizeStatusKey === "function" ? normalizeStatusKey(s) : s) === key);
-}
 
 function getPendingReceiveOrdersList() {
   const list = Array.isArray(ordersData) ? ordersData : [];
