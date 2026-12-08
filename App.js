@@ -848,15 +848,104 @@ function closePostponeModal() {
 
 
 
+function getOrderFinancialBreakdown(order) {
+  if (!order) {
+    return {
+      collectedAmount: 0,
+      courierCommission: 0,
+      netCourierCommission: 0,
+      merchantShippingCharge: 0,
+      damageAmount: 0,
+      damageTarget: "none",
+      netCompanyAmount: 0,
+      hasFinancialImpact: false
+    };
+  }
+
+  if (typeof evaluateOrderByStatusRule === "function") {
+    return evaluateOrderByStatusRule(order);
+  }
+
+  const isDelivered = String(order.status || "").trim() === "تم التسليم";
+  const collectedAmount = isDelivered ? (Number(order.amount ?? order.cod ?? 0) || 0) : 0;
+  const courierCommission = typeof resolveOrderCourierCommission === "function"
+    ? Number(resolveOrderCourierCommission(order) || 0)
+    : (Number(order.courierCommission ?? order.cShip ?? order.commission ?? 0) || 0);
+
+  return {
+    collectedAmount,
+    courierCommission,
+    netCourierCommission: courierCommission,
+    merchantShippingCharge: 0,
+    damageAmount: 0,
+    damageTarget: "none",
+    netCompanyAmount: collectedAmount - courierCommission,
+    hasFinancialImpact: isDelivered || collectedAmount > 0 || courierCommission > 0
+  };
+}
+
+function calculateCourierFinancialSummary() {
+  const list = Array.isArray(ordersData) ? ordersData : [];
+
+  const financialEntries = list
+    .map(order => ({
+      order,
+      evalData: getOrderFinancialBreakdown(order)
+    }))
+    .filter(({ order, evalData }) => {
+      const isDelivered = String(order?.status || "").trim() === "تم التسليم";
+      return isDelivered || Boolean(evalData?.hasFinancialImpact);
+    });
+
+  const deliveredOrders = financialEntries.map(item => item.order);
+
+  const totalCollected = financialEntries.reduce(
+    (sum, { evalData }) => sum + (Number(evalData.collectedAmount) || 0),
+    0
+  );
+
+  const totalCommission = financialEntries.reduce(
+    (sum, { evalData }) => sum + (Number(evalData.netCourierCommission ?? evalData.courierCommission) || 0),
+    0
+  );
+
+  // العهدة المستحقة للشركة (المحصّل - عمولة المندوب - تلف على الشركة)
+  const grossCustody = financialEntries.reduce((sum, { evalData }) => {
+    const netComp = Number(evalData.netCompanyAmount);
+    const fallbackNet = (Number(evalData.collectedAmount) || 0) - (Number(evalData.courierCommission) || 0);
+    return sum + (Number.isNaN(netComp) ? fallbackNet : netComp);
+  }, 0);
+
+  // المبالغ التي تم ردها واعتمادها كعهدة
+  const returnedCustody = financialEntries.reduce((sum, { order, evalData }) => {
+    if (order.custodyReturned || order.custodyApproved || order.settled) {
+      const netComp = Number(evalData.netCompanyAmount);
+      const fallbackNet = (Number(evalData.collectedAmount) || 0) - (Number(evalData.courierCommission) || 0);
+      return sum + (Number.isNaN(netComp) ? fallbackNet : netComp);
+    }
+    return sum;
+  }, 0);
+
+  const remainingCustody = Math.max(0, grossCustody - returnedCustody);
+  const companyShare = remainingCustody;
+  const custodyReturned = remainingCustody === 0 && grossCustody > 0;
+
+  return {
+    deliveredOrders,
+    financialEntries,
+    totalCollected,
+    totalCommission,
+    grossCustody,
+    returnedCustody,
+    remainingCustody,
+    companyShare,
+    custodyReturned
+  };
+}
 
 function getDeliveredOrderCommission(o) {
-  if (typeof resolveOrderCourierCommission === "function") {
-    return Number(resolveOrderCourierCommission(o)) || 0;
-  }
-  const directVal = o?.courierCommission ?? o?.cShip ?? o?.commission ?? o?.courierFee;
-  return directVal !== undefined && directVal !== null && directVal !== ""
-    ? (Number(directVal) || 0)
-    : 0;
+  const breakdown = getOrderFinancialBreakdown(o);
+  return Number(breakdown.netCourierCommission ?? breakdown.courierCommission ?? 0) || 0;
 }
 
 function renderFinancials() {
@@ -866,23 +955,30 @@ function renderFinancials() {
 
   const summary = calculateCourierFinancialSummary();
   const mode = getCourierAccountMode(currentCourier);
+  const entries = Array.isArray(summary.financialEntries) ? summary.financialEntries : [];
 
-  if (!summary.deliveredOrders || summary.deliveredOrders.length === 0) {
+  if (entries.length === 0) {
     tableBody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-slate-400">لا توجد عمليات مالية مكتملة بعد</td></tr>`;
   } else {
     tableBody.innerHTML = "";
-    summary.deliveredOrders.forEach(o => {
-      const amt = Number(o.amount ?? o.cod ?? 0) || 0;
-      const comm = getDeliveredOrderCommission(o);
-      const companyNet = Math.max(0, amt - comm);
+    entries.forEach(({ order: o, evalData }) => {
+      const collected = Number(evalData?.collectedAmount ?? 0) || 0;
+      const comm = Number(evalData?.netCourierCommission ?? evalData?.courierCommission ?? 0) || 0;
+      const companyNet = Number(evalData?.netCompanyAmount ?? (collected - comm)) || 0;
+      const statusText = String(o.status || "جديد").trim();
+      const isDeliveredStatus = statusText === "تم التسليم";
+
+      const badgeClass = isDeliveredStatus
+        ? "bg-emerald-100 text-emerald-800"
+        : "bg-amber-100 text-amber-800";
 
       const tr = document.createElement("tr");
       tr.className = "hover:bg-slate-50 transition";
       tr.innerHTML = `
         <td class="p-3 font-bold text-slate-900">${o.waybill || o.code || ""}</td>
         <td class="p-3 text-slate-700">${o.customerName || o.customer || "-"}</td>
-        <td class="p-3"><span class="bg-emerald-100 text-emerald-800 text-xs px-2.5 py-1 rounded-full font-bold">تم التسليم</span></td>
-        <td class="p-3 font-bold text-slate-900">${amt.toLocaleString()} ج.م</td>
+        <td class="p-3"><span class="${badgeClass} text-xs px-2.5 py-1 rounded-full font-bold">${statusText}</span></td>
+        <td class="p-3 font-bold text-slate-900">${collected.toLocaleString()} ج.م</td>
         <td class="p-3 font-bold text-safira-600">${comm.toLocaleString()} ج.م</td>
         <td class="p-3 font-bold text-blue-600">${companyNet.toLocaleString()} ج.م</td>
       `;
@@ -893,10 +989,10 @@ function renderFinancials() {
   const collectedTotal = Number(summary.totalCollected ?? 0);
   const commissionTotal = Number(summary.totalCommission ?? 0);
   const custodyDue = Number(summary.remainingCustody ?? summary.custodyDue ?? summary.companyShare ?? 0);
-  const hasDelivered = Array.isArray(summary.deliveredOrders) && summary.deliveredOrders.length > 0;
-  const custodyReturned = Boolean(summary.custodyReturned || summary.isCustodyReturned || (hasDelivered && custodyDue === 0));
+  const hasFinancialItems = entries.length > 0;
+  const custodyReturned = Boolean(summary.custodyReturned || summary.isCustodyReturned || (hasFinancialItems && custodyDue === 0));
 
-  const custodyBadge = !hasDelivered
+  const custodyBadge = !hasFinancialItems
     ? `<span class="bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full font-bold">لا توجد عهدة</span>`
     : custodyReturned
       ? `<span class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold">تم رد العهدة ✓</span>`
@@ -939,7 +1035,6 @@ function renderFinancials() {
     </div>
   `;
 }
-
 
 function normalizeLocationText(val) {
   return (val || "")
