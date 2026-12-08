@@ -540,16 +540,13 @@ function renderWarehouseOperations() {
 }
 
 function getDeliveredOrderCommission(o) {
-  const rawComm =
-    o.courierCommission ??
-    o.cShip ??
-    o.commission ??
-    o.courierFee;
-
-  if (rawComm !== undefined && rawComm !== null && rawComm !== '') {
-    return Number(rawComm) || 0;
+  if (typeof resolveOrderCourierCommission === "function") {
+    return Number(resolveOrderCourierCommission(o)) || 0;
   }
-  return Number(o.shippingFee) || 0;
+  const directVal = o?.courierCommission ?? o?.cShip ?? o?.commission ?? o?.courierFee;
+  return directVal !== undefined && directVal !== null && directVal !== ""
+    ? (Number(directVal) || 0)
+    : 0;
 }
 
 function renderFinancials() {
@@ -565,15 +562,15 @@ function renderFinancials() {
   } else {
     tableBody.innerHTML = "";
     summary.deliveredOrders.forEach(o => {
-      const amt = Number(o.amount) || 0;
+      const amt = Number(o.amount ?? o.cod ?? 0) || 0;
       const comm = getDeliveredOrderCommission(o);
       const companyNet = Math.max(0, amt - comm);
 
       const tr = document.createElement("tr");
       tr.className = "hover:bg-slate-50 transition";
       tr.innerHTML = `
-        <td class="p-3 font-bold text-slate-900">${o.waybill}</td>
-        <td class="p-3 text-slate-700">${o.customerName}</td>
+        <td class="p-3 font-bold text-slate-900">${o.waybill || o.code || ""}</td>
+        <td class="p-3 text-slate-700">${o.customerName || o.customer || "-"}</td>
         <td class="p-3"><span class="bg-emerald-100 text-emerald-800 text-xs px-2.5 py-1 rounded-full font-bold">تم التسليم</span></td>
         <td class="p-3 font-bold text-slate-900">${amt.toLocaleString()} ج.م</td>
         <td class="p-3 font-bold text-safira-600">${comm.toLocaleString()} ج.م</td>
@@ -583,14 +580,19 @@ function renderFinancials() {
     });
   }
 
-  const collectedTotal = Number(summary.totalCollected ?? summary.companyShare ?? 0);
+  const collectedTotal = Number(summary.totalCollected ?? 0);
   const commissionTotal = Number(summary.totalCommission ?? 0);
-  const custodyDue = Number(summary.custodyDue ?? summary.companyShare ?? Math.max(0, collectedTotal - commissionTotal));
-  const custodyReturned = Boolean(summary.custodyReturned || summary.isCustodyReturned || custodyDue <= 0);
+  const custodyDue = Number(summary.remainingCustody ?? summary.custodyDue ?? summary.companyShare ?? 0);
+  const hasDelivered = Array.isArray(summary.deliveredOrders) && summary.deliveredOrders.length > 0;
+  const custodyReturned = Boolean(summary.custodyReturned || summary.isCustodyReturned || (hasDelivered && custodyDue === 0));
 
-  const custodyBadge = custodyReturned
-    ? `<span class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold">تم رد العهدة ✓</span>`
-    : `<span class="bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-bold">بانتظار رد العهدة</span>`;
+  const custodyBadge = !hasDelivered
+    ? `<span class="bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full font-bold">لا توجد عهدة</span>`
+    : custodyReturned
+      ? `<span class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold">تم رد العهدة ✓</span>`
+      : `<span class="bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-bold">بانتظار رد العهدة</span>`;
+
+  const canRequestDues = custodyReturned && commissionTotal > 0;
 
   const actionButtonHtml = mode === "settlement"
     ? `<button onclick="openGovPaymentModal()" class="px-5 py-2.5 bg-safira-600 hover:bg-safira-700 text-white font-bold rounded-xl text-xs transition">
@@ -600,7 +602,7 @@ function renderFinancials() {
          <button onclick="openGovPaymentModal()" class="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition">
            رد العهدة أولاً
          </button>
-         <button onclick="openCairoDuesModal()" ${!custodyReturned ? 'disabled title="يجب رد العهدة واعتمادها أولاً قبل طلب صرف المستحقات"' : ''} class="px-5 py-2.5 ${custodyReturned ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-600 opacity-50 cursor-not-allowed'} text-white font-bold rounded-xl text-xs transition">
+         <button onclick="openCairoDuesModal()" ${!canRequestDues ? 'disabled title="يجب رد العهدة واعتمادها أولاً قبل طلب صرف المستحقات"' : ''} class="px-5 py-2.5 ${canRequestDues ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-600 opacity-50 cursor-not-allowed'} text-white font-bold rounded-xl text-xs transition">
            طلب صرف المستحقات
          </button>
        </div>`;
@@ -627,6 +629,92 @@ function renderFinancials() {
     </div>
   `;
 }
+
+
+function normalizeLocationText(val) {
+  return (val || "")
+    .toString()
+    .trim()
+    .toLowerCase()
+    .replace(/^محافظة\s+/u, "")
+    .replace(/[أإآا]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function getCourierRatesList() {
+  if (Array.isArray(window.appData?.courierRates) && window.appData.courierRates.length) {
+    return window.appData.courierRates;
+  }
+  if (Array.isArray(window._cachedCourierRates) && window._cachedCourierRates.length) {
+    return window._cachedCourierRates;
+  }
+  if (Array.isArray(window.appData?.courierPricing) && window.appData.courierPricing.length) {
+    return window.appData.courierPricing;
+  }
+  try {
+    const cached = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
+    if (Array.isArray(cached.courierRates) && cached.courierRates.length) return cached.courierRates;
+    if (Array.isArray(cached.courierPricing) && cached.courierPricing.length) return cached.courierPricing;
+  } catch (e) {}
+  return [];
+}
+
+function resolveOrderCourierCommission(order) {
+  if (!order) return 0;
+
+  // 1. لو في عمولة صريحة مسجلة على الأوردر نفسه
+  const directVal =
+    order.courierCommission ??
+    order.cShip ??
+    order.commission ??
+    order.courierFee;
+
+  if (directVal !== undefined && directVal !== null && directVal !== "") {
+    const num = Number(directVal);
+    if (!Number.isNaN(num) && num >= 0) return num;
+  }
+
+  // 2. البحث في جدول عمولات المناديب حسب المحافظة والمنطقة
+  const courierRates = getCourierRatesList();
+  const cNorm = normalizeLocationText(order.city || order.governorate || "");
+  const rNorm = normalizeLocationText(order.region || order.area || order.address || "");
+
+  if (courierRates.length && cNorm) {
+    let match = courierRates.find(item => {
+      const itemCity = normalizeLocationText(item.city || item.governorate || "");
+      const itemRegion = normalizeLocationText(item.region || item.area || "");
+      return itemCity === cNorm && rNorm && itemRegion && itemRegion === rNorm;
+    });
+
+    if (!match && rNorm) {
+      match = courierRates.find(item => {
+        const itemCity = normalizeLocationText(item.city || item.governorate || "");
+        const itemRegion = normalizeLocationText(item.region || item.area || "");
+        return itemCity === cNorm && itemRegion && (rNorm.includes(itemRegion) || itemRegion.includes(rNorm));
+      });
+    }
+
+    if (!match) {
+      match = courierRates.find(item => {
+        const itemCity = normalizeLocationText(item.city || item.governorate || "");
+        const itemRegion = normalizeLocationText(item.region || item.area || "");
+        return itemCity === cNorm && (!itemRegion || itemRegion.includes("عام") || itemRegion.includes("كل"));
+      });
+    }
+
+    if (match) {
+      const rateVal = Number(match.price ?? match.rate ?? match.amount ?? match.commission);
+      if (!Number.isNaN(rateVal) && rateVal >= 0) return rateVal;
+    }
+  }
+
+  // 3. لا نستخدم shippingFee أو mShip لأنها أسعار شحن التاجر
+  return 0;
+}
+
 
 function getRequiredSettlementAmount() {
   const { companyShare } = calculateCourierFinancialSummary();
