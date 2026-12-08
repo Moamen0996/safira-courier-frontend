@@ -634,7 +634,7 @@ function getCourierRatesList() {
 function resolveOrderCourierCommission(order) {
   if (!order) return 0;
 
-  // 1. لو في عمولة صريحة مسجلة على الأوردر نفسه
+  // 1. عمولة صريحة على الأوردر نفسه إن وُجدت (وأكبر من 0)
   const directVal =
     order.courierCommission ??
     order.cShip ??
@@ -643,47 +643,86 @@ function resolveOrderCourierCommission(order) {
 
   if (directVal !== undefined && directVal !== null && directVal !== "") {
     const num = Number(directVal);
-    if (!Number.isNaN(num) && num >= 0) return num;
+    if (!Number.isNaN(num) && num > 0) return num;
   }
 
-  // 2. البحث في جدول عمولات المناديب حسب المحافظة والمنطقة
+  // 2. البحث في جدول عمولات المناديب
   const courierRates = getCourierRatesList();
-  const cNorm = normalizeLocationText(order.city || order.governorate || "");
-  const rNorm = normalizeLocationText(order.region || order.area || order.address || "");
+  const rawCity =
+    order.city ||
+    order.governorate ||
+    order.gov ||
+    order.destCity ||
+    order.toCity ||
+    "";
+  const rawRegion =
+    order.region ||
+    order.area ||
+    order.district ||
+    order.zone ||
+    order.destRegion ||
+    order.address ||
+    "";
 
-  if (courierRates.length && cNorm) {
-    let match = courierRates.find(item => {
-      const itemCity = normalizeLocationText(item.city || item.governorate || "");
-      const itemRegion = normalizeLocationText(item.region || item.area || "");
-      return itemCity === cNorm && rNorm && itemRegion && itemRegion === rNorm;
-    });
+  const cNorm = normalizeLocationText(rawCity);
+  const rNorm = normalizeLocationText(rawRegion);
 
+  if (Array.isArray(courierRates) && courierRates.length > 0) {
+    const getRateNum = (item) => {
+      const v =
+        item.courierPrice ??
+        item.courierCommission ??
+        item.commission ??
+        item.price ??
+        item.rate ??
+        item.amount;
+      const n = Number(v);
+      return Number.isNaN(n) ? null : n;
+    };
+
+    let match = null;
+
+    if (cNorm && rNorm) {
+      match = courierRates.find(item => {
+        const iCity = normalizeLocationText(item.city || item.governorate || item.gov || "");
+        const iRegion = normalizeLocationText(item.region || item.area || item.district || item.zone || "");
+        return iCity === cNorm && iRegion && iRegion === rNorm;
+      });
+
+      if (!match) {
+        match = courierRates.find(item => {
+          const iCity = normalizeLocationText(item.city || item.governorate || item.gov || "");
+          const iRegion = normalizeLocationText(item.region || item.area || item.district || item.zone || "");
+          return iCity === cNorm && iRegion && (rNorm.includes(iRegion) || iRegion.includes(rNorm));
+        });
+      }
+    }
+
+    // لو المحافظة مش موجودة في الأوردر لكن المنطقة مطابقة (زي "حلوان")
     if (!match && rNorm) {
       match = courierRates.find(item => {
-        const itemCity = normalizeLocationText(item.city || item.governorate || "");
-        const itemRegion = normalizeLocationText(item.region || item.area || "");
-        return itemCity === cNorm && itemRegion && (rNorm.includes(itemRegion) || itemRegion.includes(rNorm));
+        const iRegion = normalizeLocationText(item.region || item.area || item.district || item.zone || "");
+        return iRegion && (rNorm === iRegion || rNorm.includes(iRegion));
       });
     }
 
-    if (!match) {
+    // لو المحافظة مطابقة ومنطقة عامة
+    if (!match && cNorm) {
       match = courierRates.find(item => {
-        const itemCity = normalizeLocationText(item.city || item.governorate || "");
-        const itemRegion = normalizeLocationText(item.region || item.area || "");
-        return itemCity === cNorm && (!itemRegion || itemRegion.includes("عام") || itemRegion.includes("كل"));
+        const iCity = normalizeLocationText(item.city || item.governorate || item.gov || "");
+        const iRegion = normalizeLocationText(item.region || item.area || item.district || item.zone || "");
+        return iCity === cNorm && (!iRegion || iRegion.includes("عام") || iRegion.includes("كل"));
       });
     }
 
     if (match) {
-      const rateVal = Number(match.price ?? match.rate ?? match.amount ?? match.commission);
-      if (!Number.isNaN(rateVal) && rateVal >= 0) return rateVal;
+      const rateVal = getRateNum(match);
+      if (rateVal !== null && rateVal >= 0) return rateVal;
     }
   }
 
-  // 3. لا نستخدم shippingFee أو mShip لأنها أسعار شحن التاجر
   return 0;
 }
-
 
 function getRequiredSettlementAmount() {
   const { companyShare } = calculateCourierFinancialSummary();
