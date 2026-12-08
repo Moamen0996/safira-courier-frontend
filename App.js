@@ -2110,6 +2110,27 @@ function evaluateOrderByStatusRule(order) {
 
 
 
+
+
+function getRequiredSettlementAmount() {
+  const summary = typeof calculateCourierFinancialSummary === "function"
+    ? calculateCourierFinancialSummary()
+    : { companyShare: 0, remainingCustody: 0 };
+  return Number(summary.remainingCustody ?? summary.custodyDue ?? summary.companyShare ?? 0) || 0;
+}
+
+function getFinancialEligibleOrders(summary) {
+  if (Array.isArray(summary?.deliveredOrders) && summary.deliveredOrders.length > 0) {
+    return summary.deliveredOrders;
+  }
+  const list = Array.isArray(ordersData) ? ordersData : [];
+  return list.filter(o => {
+    if (String(o?.status || "").trim() === "تم التسليم") return true;
+    const bd = typeof getOrderFinancialBreakdown === "function" ? getOrderFinancialBreakdown(o) : null;
+    return Boolean(bd?.hasFinancialImpact);
+  });
+}
+
 function openGovPaymentModal() {
   if (!currentCourier) return;
   const requiredAmount = getRequiredSettlementAmount();
@@ -2182,7 +2203,8 @@ async function submitGovCompanyPayment() {
     ? calculateCourierFinancialSummary()
     : { deliveredOrders: [] };
 
-  const deliveredOrderRefs = (summary.deliveredOrders || [])
+  const eligibleOrders = getFinancialEligibleOrders(summary);
+  const orderRefs = eligibleOrders
     .filter(o => !o.custodyReturned && !o.custodyApproved && !o.settled)
     .map(o => o.waybill || o.id || o._id)
     .filter(Boolean);
@@ -2196,7 +2218,7 @@ async function submitGovCompanyPayment() {
     amount: requiredAmount,
     breakdown: { cash, wallet, instapay },
     receiver,
-    orderIds: deliveredOrderRefs,
+    orderIds: orderRefs,
     status: "قيد المراجعة"
   };
 
@@ -2210,7 +2232,7 @@ async function submitGovCompanyPayment() {
       body: JSON.stringify(payload)
     });
 
-    (summary.deliveredOrders || []).forEach(o => {
+    eligibleOrders.forEach(o => {
       if (!o.custodyReturned && !o.custodyApproved && !o.settled) {
         o.custodyPending = true;
       }
@@ -2235,11 +2257,12 @@ function closeGovPaymentModal() {
 function openCairoDuesModal() {
   const summary = typeof calculateCourierFinancialSummary === "function"
     ? calculateCourierFinancialSummary()
-    : { totalCommission: 0, remainingCustody: 0, custodyReturned: false };
+    : { totalCommission: 0, remainingCustody: 0, custodyReturned: false, deliveredOrders: [] };
 
-  const hasPendingCustody = Array.isArray(summary.deliveredOrders)
-    ? summary.deliveredOrders.some(o => o.custodyPending && !o.custodyReturned && !o.custodyApproved && !o.settled)
-    : false;
+  const eligibleOrders = getFinancialEligibleOrders(summary);
+  const hasPendingCustody = eligibleOrders.some(
+    o => o.custodyPending && !o.custodyReturned && !o.custodyApproved && !o.settled
+  );
 
   if (Number(summary.remainingCustody || 0) > 0 || hasPendingCustody) {
     showToast("يجب رد العهدة واعتمادها من الإدارة أولاً قبل طلب صرف المستحقات", "warning");
@@ -2292,7 +2315,6 @@ async function submitCairoDuesRequest() {
     showToast("تعذر إرسال طلب صرف المستحقات إلى السيرفر", "error");
   }
 }
-
 function openNotificationModal() {
   document.getElementById("notificationModal")?.classList.remove("hidden");
 }
