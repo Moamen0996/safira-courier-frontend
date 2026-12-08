@@ -97,23 +97,7 @@ function calculateCourierFinancialSummary() {
     custodyReturned
   };
 }
-function normalizeShipment(s, idx = 0) {
-  return {
-    id: s.id || s._id || `SHP-${idx + 1}`,
-    waybill: s.waybill || s.trackingNumber || s.code || s.id || `SF-${idx + 1}`,
-    customerName: s.customerName || s.recipientName || s.clientName || "عميل",
-    phone: s.phone || s.recipientPhone || s.clientPhone || "",
-    governorate: s.governorate || s.city || s.area || "",
-    address: s.address || s.street || "",
-    amount: Number(s.amount ?? s.price ?? s.cod ?? s.totalAmount ?? 0),
-    shippingFee: Number(s.shippingFee ?? s.commission ?? s.deliveryFee ?? 0),
-    status: s.status || "جديد",
-    notes: s.notes || "",
-    warehouseReceived: Boolean(s.warehouseReceived),
-    warehouseReturnStatus: s.warehouseReturnStatus || null,
-    postponeDate: s.postponeDate || null
-  };
-}
+
 
 async function syncCourierShipmentsFromServer() {
   if (!currentCourier || typeof window.apiRequest !== "function") return;
@@ -698,6 +682,63 @@ function updateOrderNotes(id, val) {
   showToast("تم حفظ الملاحظة", "success");
 }
 
+function normalizeShipment(s, idx = 0) {
+  return {
+    id: s.id || s._id || `SHP-${idx + 1}`,
+    waybill: s.waybill || s.trackingNumber || s.code || s.id || `SF-${idx + 1}`,
+    customerName: s.customerName || s.recipientName || s.clientName || "عميل",
+    phone: s.phone || s.recipientPhone || s.clientPhone || "",
+    governorate: s.governorate || s.city || s.area || "",
+    address: s.address || s.street || "",
+    amount: Number(s.amount ?? s.price ?? s.cod ?? s.totalAmount ?? 0),
+    shippingFee: Number(s.shippingFee ?? s.shipping ?? s.commission ?? s.deliveryFee ?? 0),
+    collectedAmount: Number(s.collectedAmount ?? 0),
+    courierCommission: Number(s.courierCommission ?? s.cShip ?? s.commission ?? 0),
+    merchantShippingCharge: Number(s.merchantShippingCharge ?? 0),
+    damageAmount: Number(s.damageAmount ?? 0),
+    damageTarget: s.damageTarget || "none",
+    status: s.status || "جديد",
+    notes: s.notes || "",
+    warehouseReceived: Boolean(s.warehouseReceived),
+    warehouseReturnStatus: s.warehouseReturnStatus || null,
+    returnAssignedToWarehouse: Boolean(s.returnAssignedToWarehouse),
+    warehouseReceiverName: s.warehouseReceiverName || "",
+    postponeDate: s.postponeDate || null,
+    custodyReturned: Boolean(s.custodyReturned),
+    custodyApproved: Boolean(s.custodyApproved),
+    custodyPending: Boolean(s.custodyPending),
+    settled: Boolean(s.settled)
+  };
+}
+
+function applyStatusRuleToOrder(order, statusName) {
+  if (!order) return order;
+  const targetStatus = String(statusName ?? order.status ?? "جديد").trim();
+  order.status = targetStatus;
+
+  const evalRes = typeof evaluateOrderByStatusRule === "function"
+    ? evaluateOrderByStatusRule(order)
+    : null;
+
+  if (evalRes) {
+    order.collectedAmount = Number(evalRes.collectedAmount || 0);
+    order.courierCommission = Number(evalRes.courierCommission || 0);
+    order.merchantShippingCharge = Number(evalRes.merchantShippingCharge || 0);
+    order.damageAmount = Number(evalRes.damageAmount || 0);
+    order.damageTarget = evalRes.damageTarget || "none";
+    order.requiresWarehouseReturn = Boolean(evalRes.requiresWarehouseReturn);
+    order.appliedStatusRule = evalRes.rule?.statusName || targetStatus;
+
+    if (evalRes.requiresWarehouseReturn && order.warehouseReturnStatus !== "returned_confirmed") {
+      if (!order.warehouseReturnStatus) {
+        order.warehouseReturnStatus = "pending_warehouse_return";
+      }
+    }
+  }
+
+  return order;
+}
+
 function handleOrderStatusChange(orderId, newStatus) {
   const order = ordersData.find(o => String(o.id) === String(orderId));
   if (!order) return;
@@ -706,19 +747,11 @@ function handleOrderStatusChange(orderId, newStatus) {
     activePostponeOrderId = orderId;
     document.getElementById("postponeModal")?.classList.remove("hidden");
   } else {
-    order.status = newStatus;
-    if (typeof applyStatusRuleToOrder === "function") {
-      applyStatusRuleToOrder(order, newStatus);
-    }
+    applyStatusRuleToOrder(order, newStatus);
     pushOrderStatusToServer(order);
     showToast(`تم تحديث الحالة إلى (${newStatus})`, "success");
     renderAll();
   }
-}
-
-function closePostponeModal() {
-  document.getElementById("postponeModal")?.classList.add("hidden");
-  renderOrdersTable();
 }
 
 function confirmPostponeDate() {
@@ -728,10 +761,8 @@ function confirmPostponeDate() {
     order.postponeDate = dateVal;
     const chosenDate = new Date(dateVal);
     const diffDays = (chosenDate - new Date()) / (1000 * 60 * 60 * 24);
-    order.status = diffDays > 7 ? "مرتجع" : "مؤجل";
-    if (typeof applyStatusRuleToOrder === "function") {
-      applyStatusRuleToOrder(order, order.status);
-    }
+    const nextStatus = diffDays > 7 ? "مرتجع" : "مؤجل";
+    applyStatusRuleToOrder(order, nextStatus);
     pushOrderStatusToServer(order);
     showToast(
       order.status === "مرتجع"
@@ -743,6 +774,13 @@ function confirmPostponeDate() {
   document.getElementById("postponeModal")?.classList.add("hidden");
   renderAll();
 }
+
+
+function closePostponeModal() {
+  document.getElementById("postponeModal")?.classList.add("hidden");
+  renderOrdersTable();
+}
+
 
 
 
