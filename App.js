@@ -245,6 +245,70 @@ function applyOutOfCoverageRulesToOrders(ordersList = ordersData, syncToServer =
 
 
 
+async function pushOrderStatusToServer(order) {
+  if (!order || typeof window.apiRequest !== "function") return;
+
+  const shipmentId = String(order.id || order._id || order.waybill || "").trim();
+  if (!shipmentId) return;
+
+  const token = (currentCourier && currentCourier.token) || localStorage.getItem("courier_token") || "";
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+
+  const lifecyclePayload = {
+    warehouseReceived: Boolean(order.warehouseReceived),
+    receivedAt: order.receivedAt || null,
+    returnAssignedToWarehouse: Boolean(order.returnAssignedToWarehouse),
+    warehouseReturnStatus: order.warehouseReturnStatus || null,
+    warehouseApproved: Boolean(order.warehouseApproved),
+    warehouseApprovedAt: order.warehouseApprovedAt || null,
+    warehouseReceiverName: order.warehouseReceiverName || "",
+    returnAssignedBy: order.returnAssignedBy || "",
+    returnSubmittedAt: order.returnSubmittedAt || null,
+    returnAssignedAt: order.returnAssignedAt || null,
+    assignedToMerchant: Boolean(order.assignedToMerchant),
+    assignedToMerchantAt: order.assignedToMerchantAt || null,
+    lifecycleHistory: Array.isArray(order.lifecycleHistory) ? order.lifecycleHistory : []
+  };
+
+  const statusPayload = {
+    orderId: order.waybill || shipmentId,
+    id: shipmentId,
+    _id: order._id || shipmentId,
+    waybill: order.waybill || shipmentId,
+    status: order.status,
+    notes: order.notes || "",
+    note: order.notes || "",
+    location: (currentCourier && currentCourier.name) || order.location || "",
+    updatedByCourier: true,
+    ...lifecyclePayload
+  };
+
+  try {
+    await window.apiRequest("/api/shipments-status", {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(statusPayload)
+    });
+
+    await window.apiRequest("/api/shipments", {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        id: shipmentId,
+        _id: order._id || shipmentId,
+        waybill: order.waybill || shipmentId,
+        status: order.status,
+        notes: order.notes || "",
+        note: order.notes || "",
+        ...lifecyclePayload
+      })
+    });
+  } catch (error) {
+    console.error("Failed to sync order status/notes:", error);
+    throw error;
+  }
+}
+
 async function syncCourierShipmentsFromServer() {
   if (!currentCourier || typeof window.apiRequest !== "function") return;
 
@@ -298,7 +362,36 @@ async function syncCourierShipmentsFromServer() {
       return idMatch || userMatch || nameMatch;
     });
 
-    ordersData = matchedShipments.map((item, idx) => normalizeShipment(item, idx));
+    const previousByKey = new Map(
+      (Array.isArray(ordersData) ? ordersData : []).map(o => [
+        String(o.id || o._id || o.waybill || "").trim(),
+        o
+      ])
+    );
+
+    ordersData = matchedShipments.map((item, idx) => {
+      const normalized = normalizeShipment(item, idx);
+      const key = String(normalized.id || item._id || normalized.waybill || "").trim();
+      const prev = previousByKey.get(key);
+
+      return {
+        ...normalized,
+        warehouseReceived: Boolean(item.warehouseReceived ?? prev?.warehouseReceived),
+        receivedAt: item.receivedAt || prev?.receivedAt || null,
+        returnAssignedToWarehouse: Boolean(item.returnAssignedToWarehouse ?? prev?.returnAssignedToWarehouse),
+        warehouseReturnStatus: item.warehouseReturnStatus || prev?.warehouseReturnStatus || null,
+        warehouseApproved: Boolean(item.warehouseApproved ?? prev?.warehouseApproved),
+        warehouseApprovedAt: item.warehouseApprovedAt || prev?.warehouseApprovedAt || null,
+        warehouseReceiverName: item.warehouseReceiverName || prev?.warehouseReceiverName || "",
+        returnSubmittedAt: item.returnSubmittedAt || prev?.returnSubmittedAt || null,
+        returnAssignedAt: item.returnAssignedAt || prev?.returnAssignedAt || null,
+        assignedToMerchant: Boolean(item.assignedToMerchant ?? prev?.assignedToMerchant),
+        assignedToMerchantAt: item.assignedToMerchantAt || prev?.assignedToMerchantAt || null,
+        lifecycleHistory: Array.isArray(item.lifecycleHistory) && item.lifecycleHistory.length
+          ? item.lifecycleHistory
+          : (Array.isArray(prev?.lifecycleHistory) ? prev.lifecycleHistory : [])
+      };
+    });
 
     const lastUpdatedEl = document.getElementById("lastUpdatedTime");
     if (lastUpdatedEl) {
