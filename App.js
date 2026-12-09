@@ -576,35 +576,6 @@ function confirmCourierOrderReceipt(orderId) {
   renderAll();
 }
 
-function submitOrderReturnToWarehouse(orderId) {
-  const order = (Array.isArray(ordersData) ? ordersData : []).find(o => String(o.id) === String(orderId));
-  if (!order) return;
-
-  const safeKey = String(orderId).replace(/[^a-zA-Z0-9_-]/g, "_");
-  const receiverInput = document.getElementById(`returnReceiverInput_${safeKey}`);
-  const receiverName = String(receiverInput?.value || "").trim();
-
-  if (!receiverName) {
-    if (typeof showToast === "function") {
-      showToast("من فضلك اكتب أو اختر اسم موظف المخزن المستلم", "error");
-    }
-    receiverInput?.focus();
-    return;
-  }
-
-  order.warehouseReturnStatus = "pending_admin_approval";
-  order.returnAssignedToWarehouse = true;
-  order.warehouseReceiverName = receiverName;
-  order.returnSubmittedAt = new Date().toISOString();
-
-  if (typeof pushOrderStatusToServer === "function") {
-    pushOrderStatusToServer(order);
-  }
-  if (typeof showToast === "function") {
-    showToast(`تم إرسال المرتجع (${order.waybill || order.id}) للمخزن باسم (${receiverName})`, "success");
-  }
-  renderAll();
-}
 
 
 function isOrderFinalOrActionedStatus(status) {
@@ -742,6 +713,59 @@ function getPendingReceiveOrdersList() {
   });
 }
 
+function submitOrderReturnToWarehouse(orderId) {
+  const order = (Array.isArray(ordersData) ? ordersData : []).find(
+    o => String(o.id) === String(orderId)
+  );
+  if (!order) return;
+
+  const safeKey = String(orderId).replace(/[^a-zA-Z0-9_-]/g, "_");
+  const receiverInput = document.getElementById(`returnReceiverInput_${safeKey}`);
+  const receiverName = String(receiverInput?.value || "").trim();
+
+  if (!receiverName) {
+    if (typeof showToast === "function") {
+      showToast("من فضلك اكتب أو اختر اسم موظف المخزن المستلم", "error");
+    }
+    receiverInput?.focus();
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const courierName =
+    (typeof currentCourier !== "undefined" && currentCourier?.name)
+      ? currentCourier.name
+      : (order.courier || order.courierName || "المندوب");
+
+  order.warehouseReturnStatus = "pending";
+  order.returnAssignedToWarehouse = true;
+  order.warehouseApproved = false;
+  order.warehouseReceiverName = receiverName;
+  order.returnAssignedBy = courierName;
+  order.returnSubmittedAt = nowIso;
+  order.returnAssignedAt = nowIso;
+  order.courierChangedAt = order.courierChangedAt || nowIso;
+  order.returnedAt = order.returnedAt || nowIso;
+
+  if (typeof saveCourierOrdersToStorage === "function") {
+    saveCourierOrdersToStorage(ordersData);
+  }
+
+  if (typeof pushOrderStatusToServer === "function") {
+    Promise.resolve(pushOrderStatusToServer(order)).then(() => {
+      if (typeof renderAll === "function") renderAll();
+    });
+  }
+
+  if (typeof showToast === "function") {
+    showToast(`تم إرسال المرتجع (${order.waybill || order.id}) للمخزن باسم (${receiverName})`, "success");
+  }
+
+  if (typeof renderAll === "function") {
+    renderAll();
+  }
+}
+
 function getPendingReturnOrdersList() {
   const list = Array.isArray(ordersData) ? ordersData : [];
   return list.filter(o => {
@@ -751,8 +775,11 @@ function getPendingReturnOrdersList() {
 
     const alreadySubmitted =
       o.warehouseReturnStatus === "returned_confirmed" ||
+      o.warehouseReturnStatus === "pending" ||
       o.warehouseReturnStatus === "pending_admin_approval" ||
-      Boolean(o.returnAssignedToWarehouse);
+      o.warehouseReturnStatus === "approved" ||
+      Boolean(o.returnAssignedToWarehouse) ||
+      Boolean(o.warehouseApproved);
 
     return isReturn && !alreadySubmitted;
   });
