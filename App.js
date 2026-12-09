@@ -561,21 +561,50 @@ document.addEventListener("DOMContentLoaded", () => {
     if (typeof renderAll === "function") renderAll();
   });
 });
+
+
+
 function confirmCourierOrderReceipt(orderId) {
-  const order = (Array.isArray(ordersData) ? ordersData : []).find(o => String(o.id) === String(orderId));
+  const order = (Array.isArray(ordersData) ? ordersData : []).find(
+    o => String(o.id) === String(orderId)
+  );
   if (!order) return;
 
+  const nowIso = new Date().toISOString();
+  const actorName =
+    (typeof currentCourier !== "undefined" && currentCourier?.name)
+      ? currentCourier.name
+      : (order.courier || order.courierName || "المندوب");
+
   order.warehouseReceived = true;
-  order.receivedAt = new Date().toISOString();
+  order.receivedAt = nowIso;
+
+  if (typeof appendShipmentLifecycleEvent === "function") {
+    appendShipmentLifecycleEvent(order, "courier_receipt_confirmed", actorName);
+  } else {
+    if (!Array.isArray(order.lifecycleHistory)) order.lifecycleHistory = [];
+    order.lifecycleHistory.push({
+      stage: "courier_receipt_confirmed",
+      status: order.status || "",
+      actor: actorName,
+      at: nowIso
+    });
+  }
+
+  if (typeof saveCourierOrdersToStorage === "function") {
+    saveCourierOrdersToStorage(ordersData);
+  }
+
   if (typeof pushOrderStatusToServer === "function") {
     pushOrderStatusToServer(order);
   }
   if (typeof showToast === "function") {
     showToast(`تم تأكيد استلام البوليصة (${order.waybill || order.id})`, "success");
   }
-  renderAll();
+  if (typeof renderAll === "function") {
+    renderAll();
+  }
 }
-
 
 
 function isOrderFinalOrActionedStatus(status) {
