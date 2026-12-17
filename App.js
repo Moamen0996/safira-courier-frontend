@@ -3523,52 +3523,74 @@ function setCourierAuthToken(token) {
     currentCourier.token = clean || null;
   }
   if (!clean) {
-    sessionStorage.removeItem("courier_token");
-    localStorage.removeItem("courier_token");
+    try {
+      sessionStorage.removeItem("courier_token");
+      localStorage.removeItem("courier_token");
+    } catch (_) {}
     return;
   }
-  sessionStorage.setItem("courier_token", clean);
-  localStorage.setItem("courier_token", clean);
+  try {
+    sessionStorage.setItem("courier_token", clean);
+    localStorage.setItem("courier_token", clean);
+  } catch (_) {}
+}
+
+function normalizeSafiraRequestUrl(endpoint) {
+  const raw = String(endpoint || "").trim();
+  const base =
+    typeof getCourierApiBaseUrl === "function"
+      ? getCourierApiBaseUrl()
+      : "https://safira-logistic.vercel.app";
+
+  const cleanBase = String(base || "https://safira-logistic.vercel.app")
+    .replace(/\/+$/, "")
+    .replace(/\/api$/i, "");
+
+  let rawUrl;
+  if (/^https?:\/\//i.test(raw)) {
+    rawUrl = raw;
+  } else {
+    let cleanEndpoint = raw.replace(/^\/+/, "");
+    if (!cleanEndpoint) {
+      cleanEndpoint = "api";
+    } else if (!/^api(\/|$)/i.test(cleanEndpoint)) {
+      cleanEndpoint = `api/${cleanEndpoint}`;
+    }
+    rawUrl = `${cleanBase}/${cleanEndpoint}`;
+  }
+
+  const dedupedUrl = rawUrl.replace(/\/api\/api(\/|$)/gi, "/api$1");
+
+  return dedupedUrl
+    .replace(
+      /(\/api\/)(?:auth\/courier-login|couriers\/login)(\?.*)?$/i,
+      (_, apiPrefix, qs = "") =>
+        `${apiPrefix}couriers?action=login${qs ? "&" + qs.slice(1) : ""}`
+    )
+    .replace(
+      /(\/api\/)(settlements|dues-requests|attempt-requests)(\?.*)?$/i,
+      (_, apiPrefix, scopeName, qs = "") =>
+        `${apiPrefix}finance?scope=${encodeURIComponent(scopeName.toLowerCase())}${qs ? "&" + qs.slice(1) : ""}`
+    );
 }
 
 // 1. أداة اتصال موحدة تحقن Bearer Token تلقائياً مع مسار احتياطي
 if (typeof window.apiRequest !== "function") {
   window.apiRequest = async function apiRequest(endpoint, options = {}) {
-    const base = typeof getCourierApiBaseUrl === "function"
-    ? getCourierApiBaseUrl()
-    : "https://safira-logistic.vercel.app";
+    const finalUrl = normalizeSafiraRequestUrl(endpoint);
+    const token = typeof getCourierAuthToken === "function" ? getCourierAuthToken() : "";
 
-  const cleanBase = String(base).replace(/\/+$/, "").replace(/\/api$/i, "");
-  let cleanEndpoint = String(endpoint || "").trim();
-  if (!cleanEndpoint.startsWith("/")) {
-    cleanEndpoint = `/${cleanEndpoint}`;
-  }
-  if (!/^\/api(\/|$)/i.test(cleanEndpoint) && !/^https?:\/\//i.test(cleanEndpoint)) {
-    cleanEndpoint = `/api${cleanEndpoint}`;
-  }
+    const headers = {
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {})
+    };
 
-  const rawUrl = /^https?:\/\//i.test(cleanEndpoint)
-    ? cleanEndpoint
-    : `${cleanBase}${cleanEndpoint}`;
+    const response = await fetch(finalUrl, {
+      ...options,
+      headers
+    });
 
- const url = rawUrl.replace(/\/api\/api(\/|$)/gi, "/api$1");
-  const finalUrl = url.replace(
-    /\/api\/(settlements|dues-requests|attempt-requests)(\?.*)?$/i,
-    (_, scopeName, qs = "") =>
-      `/api/finance?scope=${encodeURIComponent(scopeName.toLowerCase())}${qs ? "&" + qs.slice(1) : ""}`
-  );
-
-  const token = getCourierAuthToken();
-  const headers = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(options.headers || {})
-  };
-
-  const response = await fetch(finalUrl, {
-    ...options,
-    headers
-  });
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
       const error = new Error(errText || `HTTP ${response.status}`);
