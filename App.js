@@ -3563,6 +3563,11 @@ function normalizeSafiraRequestUrl(endpoint) {
 
   return dedupedUrl
     .replace(
+      /(\/api\/)courier-location(\?.*)?$/i,
+      (_, apiPrefix, qs = "") =>
+        `${apiPrefix}couriers?action=courier-location${qs ? "&" + qs.slice(1) : ""}`
+    )
+    .replace(
       /(\/api\/)(?:auth\/courier-login|couriers\/login)(\?.*)?$/i,
       (_, apiPrefix, qs = "") =>
         `${apiPrefix}couriers?action=login${qs ? "&" + qs.slice(1) : ""}`
