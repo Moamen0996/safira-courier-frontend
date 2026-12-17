@@ -3874,7 +3874,30 @@ function buildOrderFieldSummaryText(order, nextStatus) {
   return `بوليصة ${order.waybill || order.id} -> ${nextStatus} | تحصيل متوقع: ${collectAmt.toLocaleString()} ج.م | عمولة: ${commAmt.toLocaleString()} ج.م${lockNote}`;
 }
 
-function handleOrderStatusChange(orderId, newStatus) {
+
+function getLocationWithFallback(timeoutMs = 4000, maxAgeMs = 15000) {
+  return new Promise((resolve) => {
+    if (!("geolocation" in navigator)) {
+      resolve(null);
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy || 0),
+          capturedAt: new Date().toISOString()
+        });
+      },
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: maxAgeMs }
+    );
+  });
+}
+
+async function handleOrderStatusChange(orderId, newStatus) {
   const order = (Array.isArray(ordersData) ? ordersData : []).find(
     o => String(o?.id) === String(orderId)
   );
@@ -3917,9 +3940,18 @@ function handleOrderStatusChange(orderId, newStatus) {
     return;
   }
 
+  const statusLocation = await getLocationWithFallback(4000, 15000);
+  if (statusLocation) {
+    order.statusLocation = {
+      ...statusLocation,
+      status: newStatus
+    };
+  }
+
   applyStatusRuleToOrder(order, newStatus);
   appendShipmentLifecycleEvent(order, "status_updated", currentCourier?.name || "المندوب", {
-    notes: order.notes || ""
+    notes: order.notes || "",
+    location: statusLocation || null
   });
   saveCourierOrdersToStorage(ordersData);
   enqueueOrPushOrderUpdate(order);
@@ -3936,7 +3968,8 @@ function handleOrderStatusChange(orderId, newStatus) {
   }
 
   if (typeof showToast === "function") {
-    showToast(`تم تحديث الحالة إلى (${newStatus})`, "success");
+    const locMsg = statusLocation ? "مع توثيق الموقع" : "بدون إحداثيات GPS";
+    showToast(`تم تحديث الحالة إلى (${newStatus}) ${locMsg}`, "success");
   }
   if (typeof renderAll === "function") renderAll();
 }
@@ -3956,6 +3989,8 @@ window.updateOrderNotes = function updateOrderNotes(id, val) {
   }
   if (safiraBaseUpdateNotes && false) safiraBaseUpdateNotes(id, val);
 };
+
+
 
 // 5. صف انتظار أوفلاين عند انقطاع الشبكة
 function getCourierOfflineQueue() {
