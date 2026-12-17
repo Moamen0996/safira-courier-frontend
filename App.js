@@ -3815,5 +3815,25 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 });
 
-
+(function initCourierExtensionsUI() {
+        const badge = document.getElementById("offlineQueueBadge");
+        if (!badge) return;
+        const updateQueueBadge = () => {
+            const count = typeof getCourierOfflineQueue === "function" ? getCourierOfflineQueue().length : 0;
+            if (!navigator.onLine) {
+                badge.className = "inline-flex items-center gap-1 bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full font-bold text-[10px] border border-amber-500/30";
+                badge.innerHTML = `<i class="fa-solid fa-wifi"></i> وضع أوفلاين (${count} مؤجل)`;
+            } else if (count > 0) {
+                badge.className = "inline-flex items-center gap-1 bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded-full font-bold text-[10px] border border-blue-500/30";
+                badge.innerHTML = `<i class="fa-solid fa-rotate"></i> بانتظار المزامنة (${count})`;
+            } else {
+                badge.className = "inline-flex items-center gap-1 bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full font-bold text-[10px] border border-slate-700";
+                badge.innerHTML = `<i class="fa-solid fa-cloud-check text-safira-400"></i> متصل ومزامَن`;
+            }
+        };
+        updateQueueBadge();
+        window.addEventListener("online", updateQueueBadge);
+        window.addEventListener("offline", updateQueueBadge);
+        setInterval(updateQueueBadge, 4000);
+    })();
 
