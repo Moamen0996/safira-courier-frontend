@@ -1,24 +1,22 @@
 // config.js - Safira Courier Configuration
-const SAFIRA_REMOTE_API_BASE = "https://safira-logistic.vercel.app";
+const SAFIRA_API_BASE = "https://safira-logistic.vercel.app";
 
-const resolvedDefaultApiBase = (() => {
-  try {
-    const loc = window.location;
-    if (loc && (loc.protocol === "http:" || loc.protocol === "https:")) {
-      return "";
-    }
-  } catch (_) {}
-  return SAFIRA_REMOTE_API_BASE;
-})();
+const existingOverride =
+  typeof window.SAFIRA_CONFIG === "object" && window.SAFIRA_CONFIG !== null
+    ? window.SAFIRA_CONFIG
+    : {};
 
-window.SAFIRA_CONFIG = Object.assign(
-  {
-    API_BASE_URL: resolvedDefaultApiBase,
-    REMOTE_API_BASE_URL: SAFIRA_REMOTE_API_BASE,
-    LOCATION_ENDPOINT: `${resolvedDefaultApiBase || SAFIRA_REMOTE_API_BASE}/api/courier-location`
-  },
-  window.SAFIRA_CONFIG || {}
-);
+const resolvedApiBase = String(
+  existingOverride.API_BASE_URL || SAFIRA_API_BASE
+).replace(/\/+$/, "");
+
+window.SAFIRA_CONFIG = {
+  ...existingOverride,
+  API_BASE_URL: resolvedApiBase || SAFIRA_API_BASE,
+  LOCATION_ENDPOINT:
+    existingOverride.LOCATION_ENDPOINT ||
+    `${resolvedApiBase || SAFIRA_API_BASE}/api/courier-location`
+};
 
 function getCourierTokenSafe() {
   try {
@@ -39,27 +37,26 @@ function normalizeCourierApiUrl(endpoint) {
     return raw.replace(/\/api\/api\//gi, "/api/");
   }
 
-  const configuredBase = String(
-    window.SAFIRA_CONFIG?.API_BASE_URL ?? resolvedDefaultApiBase
+  const base = String(
+    window.SAFIRA_CONFIG?.API_BASE_URL || SAFIRA_API_BASE
   ).replace(/\/+$/, "");
 
   let cleanEndpoint = raw.replace(/^\/+/, "");
   if (!cleanEndpoint) {
-    return configuredBase ? `${configuredBase}/api` : "/api";
+    return `${base}/api`;
   }
 
   if (!/^api(\/|$)/i.test(cleanEndpoint)) {
     cleanEndpoint = `api/${cleanEndpoint}`;
   }
 
-  const combined = configuredBase ? `${configuredBase}/${cleanEndpoint}` : `/${cleanEndpoint}`;
-  return combined.replace(/\/api\/api\//gi, "/api/");
+  return `${base}/${cleanEndpoint}`.replace(/\/api\/api\//gi, "/api/");
 }
 
 window.apiRequest = async function apiRequest(endpoint, options = {}) {
   try {
     const url = normalizeCourierApiUrl(endpoint);
-    const method = (options.method || "GET").toUpperCase();
+    const method = String(options.method || "GET").toUpperCase();
     const token = getCourierTokenSafe();
 
     const headers = {
@@ -84,18 +81,18 @@ window.apiRequest = async function apiRequest(endpoint, options = {}) {
       if (contentType.includes("application/json")) {
         data = await response.json().catch(() => null);
       } else {
-        const text = await response.text().catch(() => "");
-        data = text;
+        data = await response.text().catch(() => "");
       }
     }
 
     if (!response.ok) {
       const errMsg =
-        typeof data === "string"
-          ? data
-          : (data?.message || data?.error || `HTTP ${response.status}`);
-      const err = new Error(errMsg || `HTTP ${response.status}`);
+        typeof data === "string" && data.trim()
+          ? data.trim()
+          : data?.message || data?.error || `HTTP ${response.status}`;
+      const err = new Error(errMsg);
       err.status = response.status;
+      err.data = data;
       throw err;
     }
 
