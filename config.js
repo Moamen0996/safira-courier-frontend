@@ -18,6 +18,12 @@ window.SAFIRA_CONFIG = {
     `${resolvedApiBase || SAFIRA_API_BASE}/api/courier-location`
 };
 
+const SCOPE_ENDPOINT_MAP = {
+  settlements: "settlements",
+  "dues-requests": "dues-requests",
+  "attempt-requests": "attempt-requests"
+};
+
 function getCourierTokenSafe() {
   try {
     return (
@@ -32,7 +38,19 @@ function getCourierTokenSafe() {
 }
 
 function normalizeCourierApiUrl(endpoint) {
-  const raw = String(endpoint || "").trim();
+  let raw = String(endpoint || "").trim();
+
+  // تحويل المسارات المدمجة تلقائياً إلى finance?scope=...
+  for (const [pathKey, scopeValue] of Object.entries(SCOPE_ENDPOINT_MAP)) {
+    const relRegex = new RegExp(`^(\\/?api\\/)?${pathKey}(\\?.*)?$`, "i");
+    const fullRegex = new RegExp(`/api/${pathKey}(\\?.*)?$`, "i");
+    if (relRegex.test(raw) || fullRegex.test(raw)) {
+      const existingQuery = raw.includes("?") ? "&" + raw.split("?")[1] : "";
+      raw = `/api/finance?scope=${encodeURIComponent(scopeValue)}${existingQuery}`;
+      break;
+    }
+  }
+
   if (/^https?:\/\//i.test(raw)) {
     return raw.replace(/\/api\/api\//gi, "/api/");
   }
