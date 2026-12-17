@@ -32,6 +32,7 @@ function getCourierAvatarText(name = "") {
 }
 
 function applyCourierSessionUI(courier) {
+  if (!courier) return;
   const mode = getCourierAccountMode(courier);
   const modeLabel = mode === "settlement" ? "حساب تسوية وتوريد" : "حساب صرف مستحقات";
   const zoneText = courier.zone || courier.governorate || courier.region || "نطاق محدد من الإدارة";
@@ -49,7 +50,6 @@ function applyCourierSessionUI(courier) {
   if (zoneEl) zoneEl.innerText = `نطاق العمل: ${zoneText}`;
   if (avatarEl) avatarEl.innerText = courier.avatar || getCourierAvatarText(courier.name);
 }
-
 
 function isOrderCoveredByCourierRates(order) {
   if (!order) return false;
@@ -162,7 +162,7 @@ function isOrderCoveredByCourierRates(order) {
       return (
         iRegion &&
         (targetRegions.includes(iRegion) ||
-          targetRegions.some((tr) => tr.includes(iRegion) || iRegion.includes(tr)))
+          targetRegions.some((tr) => iRegion.includes(tr) || iRegion.includes(tr)))
       );
     });
     if (regionOnlyMatch) return true;
@@ -188,7 +188,6 @@ function isOrderCoveredByCourierRates(order) {
 function enforceOutOfCoverageReturn(order, syncToServer = false) {
   if (!order) return false;
 
-  // حالة "تم التسليم" نهائية ولا تُحوّل لمرتجع
   if (typeof isDeliveredFinalStatus === "function" && isDeliveredFinalStatus(order.status)) {
     order.isOutOfCoverage = false;
     return false;
@@ -226,8 +225,9 @@ function applyOutOfCoverageRulesToOrders(ordersList = ordersData, syncToServer =
   let changedCount = 0;
 
   for (const order of list) {
-    const wasOut = enforceOutOfCoverageReturn(order, syncToServer);
-    if (wasOut) changedCount++;
+    if (enforceOutOfCoverageReturn(order, syncToServer)) {
+      changedCount++;
+    }
   }
 
   if (changedCount > 0) {
@@ -242,8 +242,6 @@ function applyOutOfCoverageRulesToOrders(ordersList = ordersData, syncToServer =
 
   return changedCount;
 }
-
-
 
 async function pushOrderStatusToServer(order) {
   if (!order || typeof window.apiRequest !== "function") return;
@@ -326,10 +324,10 @@ async function syncCourierShipmentsFromServer() {
 
     const rawList = Array.isArray(data)
       ? data
-      : (data.shipments || data.orders || data.data || []);
+      : (data?.shipments || data?.orders || data?.data || []);
 
     const matchedShipments = rawList.filter(s => {
-      if (s.isDeleted === true) return false;
+      if (!s || s.isDeleted === true) return false;
 
       const assignedIds = [
         s.courierId,
@@ -370,7 +368,7 @@ async function syncCourierShipmentsFromServer() {
     );
 
     ordersData = matchedShipments.map((item, idx) => {
-      const normalized = normalizeShipment(item, idx);
+      const normalized = typeof normalizeShipment === "function" ? normalizeShipment(item, idx) : item;
       const key = String(normalized.id || item._id || normalized.waybill || "").trim();
       const prev = previousByKey.get(key);
 
@@ -401,11 +399,9 @@ async function syncCourierShipmentsFromServer() {
     renderAll();
   } catch (error) {
     console.error("Failed to sync shipments:", error);
-    ordersData = [];
     renderAll();
   }
 }
-
 
 async function handleLogin() {
   const usernameInput = document.getElementById("loginUsername")?.value.trim();
@@ -425,9 +421,10 @@ async function handleLogin() {
     const data = await window.apiRequest("/api/couriers", { method: "GET" });
     const couriersList = Array.isArray(data)
       ? data
-      : (data.couriers || data.delegates || data.data || []);
+      : (data?.couriers || data?.delegates || data?.data || []);
 
     const matchedCourier = couriersList.find(c => {
+      if (!c) return false;
       const possibleUsers = [
         c.username,
         c.user,
@@ -497,8 +494,16 @@ function handleLogout() {
 function sendLiveLocation(lat, lng) {
   const courierName = currentCourier?.name || localStorage.getItem("courier_name") || "";
   const courierId = currentCourier?.id || localStorage.getItem("courierId") || "";
-  const endpoint = window.SAFIRA_CONFIG?.LOCATION_ENDPOINT;
+  const endpoint = window.SAFIRA_CONFIG?.LOCATION_ENDPOINT || "/api/courier-location";
   if (!endpoint || !courierId) return;
+
+  if (typeof window.apiRequest === "function" && endpoint.startsWith("/")) {
+    window.apiRequest(endpoint, {
+      method: "POST",
+      body: JSON.stringify({ courierId, courierName, lat, lng })
+    }).catch(() => {});
+    return;
+  }
 
   fetch(endpoint, {
     method: "POST",
@@ -529,17 +534,17 @@ function startAutomaticGPSHeartbeat() {
 }
 
 function renderAll() {
-  updateStats();
-  renderOrdersTable();
-  renderWarehouseOperations();
+  if (typeof updateStats === "function") updateStats();
+  if (typeof renderOrdersTable === "function") renderOrdersTable();
+  if (typeof renderWarehouseOperations === "function") renderWarehouseOperations();
   if (typeof syncWarehouseSubBadges === "function") {
     const pendingReceive = typeof getPendingReceiveOrdersList === "function" ? getPendingReceiveOrdersList().length : 0;
     const pendingReturn = typeof getPendingReturnOrdersList === "function" ? getPendingReturnOrdersList().length : 0;
     syncWarehouseSubBadges(pendingReceive, pendingReturn);
   }
-  renderFinancials();
-  updateBadges();
-  renderNotifications();
+  if (typeof renderFinancials === "function") renderFinancials();
+  if (typeof updateBadges === "function") updateBadges();
+  if (typeof renderNotifications === "function") renderNotifications();
 }
 
 function switchTab(tabId) {
@@ -557,16 +562,29 @@ function switchTab(tabId) {
 
 function updateStats() {
   const list = Array.isArray(ordersData) ? ordersData : [];
-  document.getElementById("statTotal").innerText = list.length;
-  document.getElementById("statNew").innerText = list.filter(o => o.status === "جديد").length;
-  document.getElementById("statDelivered").innerText = list.filter(o => o.status === "تم التسليم").length;
-  document.getElementById("statReturned").innerText = list.filter(o => o.status === "مرتجع").length;
-  document.getElementById("statRefusedArrival").innerText = list.filter(o => o.status === "رفض بعد الوصول").length;
-  document.getElementById("statRefusedEscaped").innerText = list.filter(o => o.status === "رفض وتهرب").length;
-  document.getElementById("statPostponed").innerText = list.filter(o => o.status === "مؤجل").length;
-  document.getElementById("ordersCountTab").innerText = list.length;
+  const setStat = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.innerText = val;
+  };
+
+  setStat("statTotal", list.length);
+  setStat("statNew", list.filter(o => o?.status === "جديد").length);
+  setStat("statDelivered", list.filter(o => o?.status === "تم التسليم").length);
+  setStat("statReturned", list.filter(o => o?.status === "مرتجع").length);
+  setStat("statRefusedArrival", list.filter(o => o?.status === "رفض بعد الوصول").length);
+  setStat("statRefusedEscaped", list.filter(o => o?.status === "رفض وتهرب").length);
+  setStat("statPostponed", list.filter(o => o?.status === "مؤجل").length);
+  setStat("ordersCountTab", list.length);
 }
 
+function escapeCourierHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 function syncWarehouseSubBadges(pendingReceiveCount, pendingReturnCount) {
   const receiveIds = [
@@ -592,7 +610,6 @@ function syncWarehouseSubBadges(pendingReceiveCount, pendingReturnCount) {
     if (el) el.innerText = `${pendingReturnCount} أوردر`;
   }
 
-  // احتياطي: البحث عن أي شارة نصها عدد بوليصة أو أوردر داخل تبويب المخزن
   const whTabContent = document.getElementById("tabContent-warehouse") || document.body;
   whTabContent.querySelectorAll("span, div").forEach(el => {
     if (el.children.length > 0) return;
@@ -605,17 +622,9 @@ function syncWarehouseSubBadges(pendingReceiveCount, pendingReturnCount) {
   });
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-  fetchLatestStatusRules().then(() => {
-    if (typeof renderAll === "function") renderAll();
-  });
-});
-
-
-
 function confirmCourierOrderReceipt(orderId) {
   const order = (Array.isArray(ordersData) ? ordersData : []).find(
-    o => String(o.id) === String(orderId)
+    o => String(o?.id) === String(orderId)
   );
   if (!order) return;
 
@@ -645,7 +654,7 @@ function confirmCourierOrderReceipt(orderId) {
   }
 
   if (typeof pushOrderStatusToServer === "function") {
-    pushOrderStatusToServer(order);
+    Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
   }
   if (typeof showToast === "function") {
     showToast(`تم تأكيد استلام البوليصة (${order.waybill || order.id})`, "success");
@@ -654,7 +663,6 @@ function confirmCourierOrderReceipt(orderId) {
     renderAll();
   }
 }
-
 
 function isOrderFinalOrActionedStatus(status) {
   const raw = String(status || "").trim();
@@ -738,10 +746,6 @@ function classifyOrderForStats(order) {
     return "returned";
   }
 
-  if (status === "جديد" || !status) {
-    return "new";
-  }
-
   return "new";
 }
 
@@ -755,6 +759,7 @@ function updateStats() {
   let postponedCount = 0;
 
   for (const order of list) {
+    if (!order) continue;
     const bucket = classifyOrderForStats(order);
     if (bucket === "delivered") deliveredCount++;
     else if (bucket === "returned") returnedCount++;
@@ -779,13 +784,10 @@ function updateStats() {
   setStat("ordersCountTab", list.length);
 }
 
-
-
 function getPendingReceiveOrdersList() {
   const list = Array.isArray(ordersData) ? ordersData : [];
   return list.filter(o => {
-    if (o.warehouseReceived === true) return false;
-    // لو الأوردر نزل عليه حالة بالفعل أو تم العمل عليه لا يظهر في بانتظار الاستلام من المخزن
+    if (!o || o.warehouseReceived === true) return false;
     if (isOrderFinalOrActionedStatus(o.status)) return false;
     return true;
   });
@@ -793,7 +795,7 @@ function getPendingReceiveOrdersList() {
 
 function submitOrderReturnToWarehouse(orderId) {
   const order = (Array.isArray(ordersData) ? ordersData : []).find(
-    o => String(o.id) === String(orderId)
+    o => String(o?.id) === String(orderId)
   );
   if (!order) return;
 
@@ -830,9 +832,11 @@ function submitOrderReturnToWarehouse(orderId) {
   }
 
   if (typeof pushOrderStatusToServer === "function") {
-    Promise.resolve(pushOrderStatusToServer(order)).then(() => {
-      if (typeof renderAll === "function") renderAll();
-    });
+    Promise.resolve(pushOrderStatusToServer(order))
+      .then(() => {
+        if (typeof renderAll === "function") renderAll();
+      })
+      .catch(() => {});
   }
 
   if (typeof showToast === "function") {
@@ -847,6 +851,7 @@ function submitOrderReturnToWarehouse(orderId) {
 function getPendingReturnOrdersList() {
   const list = Array.isArray(ordersData) ? ordersData : [];
   return list.filter(o => {
+    if (!o) return false;
     const isReturn = typeof isWarehouseReturnStatus === "function"
       ? isWarehouseReturnStatus(o)
       : (o.status === "مرتجع" || o.status === "رفض وتهرب" || o.status === "رفض بعد الوصول");
@@ -866,6 +871,7 @@ function getPendingReturnOrdersList() {
 function getRuleDrivenFinancialOrders() {
   const list = Array.isArray(ordersData) ? ordersData : [];
   return list.filter(o => {
+    if (!o) return false;
     if (o.status === "تم التسليم") return true;
     const rule = typeof findStatusRule === "function" ? findStatusRule(o.status) : null;
     if (!rule) return false;
@@ -895,11 +901,11 @@ function renderWarehouseOperations() {
       receiveContainer.innerHTML = pendingReceiveOrders.map(o => `
         <div class="p-4 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-3">
           <div>
-            <div class="font-black text-slate-900 text-sm">${o.waybill || o.id}</div>
-            <div class="text-xs text-slate-500">${o.customerName || "-"} • ${o.governorate || "-"}</div>
-            <div class="text-[11px] font-bold text-blue-700 mt-1">الحالة: ${o.status || "جديد"}</div>
+            <div class="font-black text-slate-900 text-sm">${escapeCourierHtml(o.waybill || o.id)}</div>
+            <div class="text-xs text-slate-500">${escapeCourierHtml(o.customerName || "-")} • ${escapeCourierHtml(o.governorate || "-")}</div>
+            <div class="text-[11px] font-bold text-blue-700 mt-1">الحالة: ${escapeCourierHtml(o.status || "جديد")}</div>
           </div>
-          <button type="button" onclick="confirmCourierOrderReceipt('${o.id}')" data-allow-rapid="true"
+          <button type="button" onclick="confirmCourierOrderReceipt('${escapeCourierHtml(o.id)}')" data-allow-rapid="true"
             class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shrink-0">
             تأكيد الاستلام
           </button>
@@ -918,17 +924,17 @@ function renderWarehouseOperations() {
           <div class="p-4 rounded-xl border border-amber-200 bg-amber-50/40 space-y-3">
             <div class="flex items-start justify-between gap-2">
               <div>
-                <div class="font-black text-slate-900 text-sm">${o.waybill || o.id}</div>
-                <div class="text-xs text-slate-600">${o.customerName || "-"} • ${o.governorate || "-"}</div>
+                <div class="font-black text-slate-900 text-sm">${escapeCourierHtml(o.waybill || o.id)}</div>
+                <div class="text-xs text-slate-600">${escapeCourierHtml(o.customerName || "-")} • ${escapeCourierHtml(o.governorate || "-")}</div>
               </div>
-              <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800">${o.status || "مرتجع"}</span>
+              <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800">${escapeCourierHtml(o.status || "مرتجع")}</span>
             </div>
 
             <div class="flex items-center gap-2">
-              <input type="text" id="returnReceiverInput_${safeKey}" value="${o.warehouseReceiverName || ""}"
+              <input type="text" id="returnReceiverInput_${escapeCourierHtml(safeKey)}" value="${escapeCourierHtml(o.warehouseReceiverName || "")}"
                 placeholder="اسم موظف المخزن المستلم..."
                 class="flex-1 text-xs px-3 py-2 rounded-xl border border-slate-300 bg-white" />
-              <button type="button" onclick="submitOrderReturnToWarehouse('${o.id}')" data-allow-rapid="true"
+              <button type="button" onclick="submitOrderReturnToWarehouse('${escapeCourierHtml(o.id)}')" data-allow-rapid="true"
                 class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black shrink-0">
                 إسناد للمخزن
               </button>
@@ -979,6 +985,7 @@ function renderOrdersTable() {
       : ["جديد", "تم التسليم", "مرتجع", "رفض بعد الوصول", "مؤجل"];
 
   const filtered = (Array.isArray(ordersData) ? ordersData : []).filter(o => {
+    if (!o) return false;
     const matchSearch =
       String(o.waybill || "").toLowerCase().includes(searchVal) ||
       String(o.customerName || "").toLowerCase().includes(searchVal) ||
@@ -997,7 +1004,7 @@ function renderOrdersTable() {
 
   const maxAttempts = typeof MAX_ORDER_ATTEMPTS === "number" ? MAX_ORDER_ATTEMPTS : 3;
 
-filtered.forEach(order => {
+  filtered.forEach(order => {
     const currentStatus = String(order.status || "جديد");
     const currentStatusNorm = normalizeSt(currentStatus);
     const isDelivered = isDeliveredFinalStatus(currentStatus);
@@ -1049,7 +1056,7 @@ filtered.forEach(order => {
     const optionsHtml = statusOptionsList
       .map(st => {
         const isSelected = normalizeSt(st) === currentStatusNorm ? "selected" : "";
-        return `<option value="${st}" ${isSelected}>${st}</option>`;
+        return `<option value="${escapeCourierHtml(st)}" ${isSelected}>${escapeCourierHtml(st)}</option>`;
       })
       .join("");
 
@@ -1057,12 +1064,12 @@ filtered.forEach(order => {
       ? `<span class="inline-block mr-1.5 px-2 py-0.5 text-[11px] font-bold rounded-full bg-indigo-100 text-indigo-800">محاولة رقم ${attemptNum}</span>`
       : "";
 
-  const lockNoticeHtml = isAutoReturnedOutOfCoverage
+    const lockNoticeHtml = isAutoReturnedOutOfCoverage
       ? `<div class="mt-1 text-[11px] font-bold text-rose-600">خارج التغطية (مرتجع تلقائي - مقفول)</div>`
       : isDelivered
         ? `<div class="mt-1 text-[11px] font-bold text-emerald-700">تم التسليم (نهائي ومقفول)</div>`
         : canReqAttempt
-          ? `<button type="button" onclick="requestAnotherOrderAttempt('${order.id}')" class="mt-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 transition">طلب محاولة أخرى</button>`
+          ? `<button type="button" onclick="requestAnotherOrderAttempt('${escapeCourierHtml(order.id)}')" class="mt-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 transition">طلب محاولة أخرى</button>`
           : isPendingAttempt
             ? `<div class="mt-1.5 text-[11px] font-bold text-amber-600">بانتظار اعتماد الإدارة لمحاولة رقم ${order.requestedAttemptNumber || Math.min(maxAttempts, attemptNum + 1)}</div>`
             : isMaxedOut
@@ -1072,19 +1079,19 @@ filtered.forEach(order => {
     const tr = document.createElement("tr");
     tr.className = "hover:bg-slate-50 transition";
     tr.innerHTML = `
-      <td class="p-4 font-black text-slate-900">${order.waybill}</td>
+      <td class="p-4 font-black text-slate-900">${escapeCourierHtml(order.waybill)}</td>
       <td class="p-4">
-        <div class="font-bold text-slate-800">${order.customerName}</div>
-        <div class="text-xs text-slate-500">${order.phone}</div>
+        <div class="font-bold text-slate-800">${escapeCourierHtml(order.customerName)}</div>
+        <div class="text-xs text-slate-500">${escapeCourierHtml(order.phone)}</div>
       </td>
       <td class="p-4">
-        <div class="font-bold text-slate-700">${order.governorate}</div>
-        <div class="text-xs text-slate-400">${order.address}</div>
+        <div class="font-bold text-slate-700">${escapeCourierHtml(order.governorate)}</div>
+        <div class="text-xs text-slate-400">${escapeCourierHtml(order.address)}</div>
       </td>
       <td class="p-4 font-black text-slate-900">${Number(order.amount || 0).toLocaleString()} ج.م</td>
       <td class="p-4">
         <div class="flex flex-wrap items-center gap-1">
-          <select ${isLocked ? "disabled" : ""} onchange="handleOrderStatusChange('${order.id}', this.value)" class="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-300 ${isLocked ? "bg-slate-100 text-slate-500 cursor-not-allowed opacity-80" : "bg-slate-50"}">
+          <select ${isLocked ? "disabled" : ""} onchange="handleOrderStatusChange('${escapeCourierHtml(order.id)}', this.value)" class="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-300 ${isLocked ? "bg-slate-100 text-slate-500 cursor-not-allowed opacity-80" : "bg-slate-50"}">
             ${optionsHtml}
           </select>
           ${attemptBadgeHtml}
@@ -1092,7 +1099,7 @@ filtered.forEach(order => {
         ${lockNoticeHtml}
       </td>
       <td class="p-4">
-        <input type="text" value="${order.notes || ""}" onblur="updateOrderNotes('${order.id}', this.value)" class="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg">
+        <input type="text" value="${escapeCourierHtml(order.notes || "")}" onblur="updateOrderNotes('${escapeCourierHtml(order.id)}', this.value)" class="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg">
       </td>
     `;
     tbody.appendChild(tr);
@@ -1104,10 +1111,10 @@ function filterOrders() {
 }
 
 function updateOrderNotes(id, val) {
-  const order = ordersData.find(x => String(x.id) === String(id));
+  const order = ordersData.find(x => String(x?.id) === String(id));
   if (!order) return;
   order.notes = val;
-  pushOrderStatusToServer(order);
+  Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
   showToast("تم حفظ الملاحظة", "success");
 }
 
@@ -1169,7 +1176,7 @@ function applyStatusRuleToOrder(order, statusName) {
 }
 
 function handleOrderStatusChange(orderId, newStatus) {
-  const order = ordersData.find(o => String(o.id) === String(orderId));
+  const order = ordersData.find(o => String(o?.id) === String(orderId));
   if (!order) return;
 
   if (newStatus === "مؤجل") {
@@ -1177,7 +1184,7 @@ function handleOrderStatusChange(orderId, newStatus) {
     document.getElementById("postponeModal")?.classList.remove("hidden");
   } else {
     applyStatusRuleToOrder(order, newStatus);
-    pushOrderStatusToServer(order);
+    Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
     showToast(`تم تحديث الحالة إلى (${newStatus})`, "success");
     renderAll();
   }
@@ -1185,14 +1192,14 @@ function handleOrderStatusChange(orderId, newStatus) {
 
 function confirmPostponeDate() {
   const dateVal = document.getElementById("postponeDateInput")?.value;
-  const order = ordersData.find(o => String(o.id) === String(activePostponeOrderId));
+  const order = ordersData.find(o => String(o?.id) === String(activePostponeOrderId));
   if (order && dateVal) {
     order.postponeDate = dateVal;
     const chosenDate = new Date(dateVal);
     const diffDays = (chosenDate - new Date()) / (1000 * 60 * 60 * 24);
     const nextStatus = diffDays > 7 ? "مرتجع" : "مؤجل";
     applyStatusRuleToOrder(order, nextStatus);
-    pushOrderStatusToServer(order);
+    Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
     showToast(
       order.status === "مرتجع"
         ? "تم تحويل الأوردر آلياً إلى مرتجع لتجاوز التأجيل أسبوعاً"
@@ -1204,13 +1211,10 @@ function confirmPostponeDate() {
   renderAll();
 }
 
-
 function closePostponeModal() {
   document.getElementById("postponeModal")?.classList.add("hidden");
   renderOrdersTable();
 }
-
-
 
 function getOrderFinancialBreakdown(order) {
   if (!order) {
@@ -1273,14 +1277,12 @@ function calculateCourierFinancialSummary() {
     0
   );
 
-  // العهدة المستحقة للشركة (المحصّل - عمولة المندوب - تلف على الشركة)
   const grossCustody = financialEntries.reduce((sum, { evalData }) => {
     const netComp = Number(evalData.netCompanyAmount);
     const fallbackNet = (Number(evalData.collectedAmount) || 0) - (Number(evalData.courierCommission) || 0);
     return sum + (Number.isNaN(netComp) ? fallbackNet : netComp);
   }, 0);
 
-  // المبالغ التي تم ردها واعتمادها كعهدة
   const returnedCustody = financialEntries.reduce((sum, { order, evalData }) => {
     if (order.custodyReturned || order.custodyApproved || order.settled) {
       const netComp = Number(evalData.netCompanyAmount);
@@ -1339,9 +1341,9 @@ function renderFinancials() {
       const tr = document.createElement("tr");
       tr.className = "hover:bg-slate-50 transition";
       tr.innerHTML = `
-        <td class="p-3 font-bold text-slate-900">${o.waybill || o.code || ""}</td>
-        <td class="p-3 text-slate-700">${o.customerName || o.customer || "-"}</td>
-        <td class="p-3"><span class="${badgeClass} text-xs px-2.5 py-1 rounded-full font-bold">${statusText}</span></td>
+        <td class="p-3 font-bold text-slate-900">${escapeCourierHtml(o.waybill || o.code || "")}</td>
+        <td class="p-3 text-slate-700">${escapeCourierHtml(o.customerName || o.customer || "-")}</td>
+        <td class="p-3"><span class="${badgeClass} text-xs px-2.5 py-1 rounded-full font-bold">${escapeCourierHtml(statusText)}</span></td>
         <td class="p-3 font-bold text-slate-900">${collected.toLocaleString()} ج.م</td>
         <td class="p-3 font-bold text-safira-600">${comm.toLocaleString()} ج.م</td>
         <td class="p-3 font-bold text-blue-600">${companyNet.toLocaleString()} ج.م</td>
@@ -1365,14 +1367,14 @@ function renderFinancials() {
   const canRequestDues = custodyReturned && commissionTotal > 0;
 
   const actionButtonHtml = mode === "settlement"
-    ? `<button onclick="openGovPaymentModal()" class="px-5 py-2.5 bg-safira-600 hover:bg-safira-700 text-white font-bold rounded-xl text-xs transition">
+    ? `<button type="button" onclick="openGovPaymentModal()" class="px-5 py-2.5 bg-safira-600 hover:bg-safira-700 text-white font-bold rounded-xl text-xs transition">
          رد العهدة وتوريد النقدية
        </button>`
     : `<div class="flex flex-wrap gap-2">
-         <button onclick="openGovPaymentModal()" class="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition">
+         <button type="button" onclick="openGovPaymentModal()" class="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition">
            رد العهدة أولاً
          </button>
-         <button onclick="openCairoDuesModal()" ${!canRequestDues ? 'disabled title="يجب رد العهدة واعتمادها أولاً قبل طلب صرف المستحقات"' : ''} class="px-5 py-2.5 ${canRequestDues ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-600 opacity-50 cursor-not-allowed'} text-white font-bold rounded-xl text-xs transition">
+         <button type="button" onclick="openCairoDuesModal()" ${!canRequestDues ? 'disabled title="يجب رد العهدة واعتمادها أولاً قبل طلب صرف المستحقات"' : ''} class="px-5 py-2.5 ${canRequestDues ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-600 opacity-50 cursor-not-allowed'} text-white font-bold rounded-xl text-xs transition">
            طلب صرف المستحقات
          </button>
        </div>`;
@@ -1430,7 +1432,6 @@ function getCourierRatesList() {
     return window.appData.courierPricing;
   }
 
-  // جلب تلقائي في الخلفية من /api/rates إذا كانت القائمة ما زالت فارغة
   if (!window.__SAFIRA_COURIER_RATES_LOADING__) {
     window.__SAFIRA_COURIER_RATES_LOADING__ = true;
     const base = typeof getCourierApiBaseUrl === "function"
@@ -1438,7 +1439,7 @@ function getCourierRatesList() {
       : "https://safira-logistic.vercel.app/api";
 
     fetch(`${base}/rates`, { cache: "no-store" })
-      .then(res => res.json())
+      .then(res => (res.ok ? res.json() : null))
       .then(data => {
         const list = Array.isArray(data?.courierRates)
           ? data.courierRates
@@ -1454,6 +1455,9 @@ function getCourierRatesList() {
           if (typeof renderFinancials === "function") {
             renderFinancials();
           }
+          if (typeof renderOrdersTable === "function") {
+            renderOrdersTable();
+          }
         }
       })
       .catch(err => console.warn("Direct courierRates fetch error:", err))
@@ -1465,10 +1469,7 @@ function getCourierRatesList() {
   return [];
 }
 
-
-
 const COURIER_SUBZONE_ALIASES = {
-  // القاهرة
   "مايو": "حلوان",
   "15 مايو": "حلوان",
   "مدينه 15 مايو": "حلوان",
@@ -1522,8 +1523,6 @@ const COURIER_SUBZONE_ALIASES = {
   "الشروق": "الشروق",
   "بدر": "بدر",
   "العاصمه الاداريه": "العاصمه الاداريه",
-
-  // الجيزة
   "فيصل": "الهرم",
   "شارع فيصل": "الهرم",
   "المريوطيه": "الهرم",
@@ -1553,8 +1552,6 @@ const COURIER_SUBZONE_ALIASES = {
   "حدائق اكتوبر": "حدائق اكتوبر",
   "الشيخ زايد": "الشيخ زايد",
   "زايد": "الشيخ زايد",
-
-  // الإسكندرية
   "سموحه": "سيدي جابر",
   "سيدي جابر": "سيدي جابر",
   "كليوباترا": "سيدي جابر",
@@ -1578,8 +1575,6 @@ const COURIER_SUBZONE_ALIASES = {
   "البيطاش": "العجمي",
   "برج العرب": "برج العرب",
   "العامريه": "العامريه",
-
-  // القليوبية
   "بنها": "بنها",
   "قليوب": "قليوب",
   "القناطر الخيريه": "القناطر الخيريه",
@@ -1588,8 +1583,6 @@ const COURIER_SUBZONE_ALIASES = {
   "شبين القناطر": "شبين القناطر",
   "كفر شكر": "كفر شكر",
   "طوخ": "طوخ",
-
-  // الدقهلية
   "المنصوره": "المنصوره",
   "طلخا": "طلخا",
   "ميت غمر": "ميت غمر",
@@ -1602,8 +1595,6 @@ const COURIER_SUBZONE_ALIASES = {
   "منيه النصر": "منيه النصر",
   "جمصه": "جمصه",
   "المطريه دقهليه": "المطريه",
-
-  // الشرقية
   "الزقازيق": "الزقازيق",
   "العاشر من رمضان": "العاشر من رمضان",
   "العاشر": "العاشر من رمضان",
@@ -1620,8 +1611,6 @@ const COURIER_SUBZONE_ALIASES = {
   "كفر صقر": "كفر صقر",
   "اولاد صقر": "اولاد صقر",
   "الصالحيه الجديده": "الصالحيه الجديده",
-
-  // الغربية
   "طنطا": "طنطا",
   "المحله الكبري": "المحله الكبري",
   "المحله": "المحله الكبري",
@@ -1631,8 +1620,6 @@ const COURIER_SUBZONE_ALIASES = {
   "قطور": "قطور",
   "بسيون": "بسيون",
   "سمنود": "سمنود",
-
-  // المنوفية
   "شبين الكوم": "شبين الكوم",
   "السادات": "السادات",
   "مدينه السادات": "السادات",
@@ -1643,8 +1630,6 @@ const COURIER_SUBZONE_ALIASES = {
   "قويسنا": "قويسنا",
   "بركه السبع": "بركه السبع",
   "الشهداء": "الشهداء",
-
-  // البحيرة
   "دمنهور": "دمنهور",
   "كفر الدوار": "كفر الدوار",
   "رشيد": "رشيد",
@@ -1659,8 +1644,6 @@ const COURIER_SUBZONE_ALIASES = {
   "بدر بحيره": "بدر",
   "وادي النطرون": "وادي النطرون",
   "النوباريه": "النوباريه",
-
-  // كفر الشيخ
   "كفر الشيخ": "كفر الشيخ",
   "دسوق": "دسوق",
   "فوه": "فوه",
@@ -1671,24 +1654,18 @@ const COURIER_SUBZONE_ALIASES = {
   "الرياض": "الرياض",
   "سيدي سالم": "سيدي سالم",
   "قلين": "قلين",
-
-  // دمياط
   "دمياط": "دمياط",
   "دمياط الجديده": "دمياط الجديده",
   "فارسكور": "فارسكور",
   "الزرقا": "الزرقا",
   "كفر البطيخ": "كفر البطيخ",
   "راس البر": "راس البر",
-
-  // بورسعيد
   "بورسعيد": "بورسعيد",
   "بورفؤاد": "بورفؤاد",
   "الزهور": "بورسعيد",
   "العرب": "بورسعيد",
   "المناخ": "بورسعيد",
   "الضواحي": "بورسعيد",
-
-  // الإسماعيلية
   "الاسماعيليه": "الاسماعيليه",
   "الشيخ زايد اسماعيليه": "الاسماعيليه",
   "فايد": "فايد",
@@ -1697,15 +1674,11 @@ const COURIER_SUBZONE_ALIASES = {
   "التل الكبير": "التل الكبير",
   "ابو صوير": "ابو صوير",
   "القصاصين": "القصاصين",
-
-  // السويس
   "السويس": "السويس",
   "الاربعين": "الاربعين",
   "الجناين": "الجناين",
   "عتاقه": "عتاقه",
   "فيصل السويس": "فيصل",
-
-  // الفيوم
   "الفيوم": "الفيوم",
   "الفيوم الجديده": "الفيوم الجديده",
   "طاميه": "طاميه",
@@ -1713,8 +1686,6 @@ const COURIER_SUBZONE_ALIASES = {
   "ابشواي": "ابشواي",
   "اطسا": "اطسا",
   "يوسف الصديق": "يوسف الصديق",
-
-  // بني سويف
   "بني سويف": "بني سويف",
   "بني سويف الجديده": "بني سويف الجديده",
   "الواسطي": "الواسطي",
@@ -1723,8 +1694,6 @@ const COURIER_SUBZONE_ALIASES = {
   "ببا": "ببا",
   "سمسطا": "سمسطا",
   "الفشن": "الفشن",
-
-  // المنيا
   "المنيا": "المنيا",
   "المنيا الجديده": "المنيا الجديده",
   "مغاغه": "مغاغه",
@@ -1735,8 +1704,6 @@ const COURIER_SUBZONE_ALIASES = {
   "ملوي": "ملوي",
   "دير مواس": "دير مواس",
   "العدوه": "العدوه",
-
-  // أسيوط
   "اسيوط": "اسيوط",
   "اسيوط الجديده": "اسيوط الجديده",
   "ديروط": "ديروط",
@@ -1749,8 +1716,6 @@ const COURIER_SUBZONE_ALIASES = {
   "البداري": "البداري",
   "صدفا": "صدفا",
   "الفتح": "الفتح",
-
-  // سوهاج
   "سوهاج": "سوهاج",
   "سوهاج الجديده": "سوهاج الجديده",
   "اخميم": "اخميم",
@@ -1763,8 +1728,6 @@ const COURIER_SUBZONE_ALIASES = {
   "ساقلتة": "ساقلتة",
   "طما": "طما",
   "طهطا": "طهطا",
-
-  // قنا
   "قنا": "قنا",
   "قنا الجديده": "قنا الجديده",
   "نجع حمادي": "نجع حمادي",
@@ -1774,8 +1737,6 @@ const COURIER_SUBZONE_ALIASES = {
   "ابو تشت": "ابو تشت",
   "الوقف": "الوقف",
   "فرشوط": "فرشوط",
-
-  // الأقصر
   "الاقصر": "الاقصر",
   "الاقصر الجديده": "الاقصر الجديده",
   "الكرنك": "الاقصر",
@@ -1785,8 +1746,6 @@ const COURIER_SUBZONE_ALIASES = {
   "اسنا": "اسنا",
   "ارمنت": "ارمنت",
   "القرنه": "القرنه",
-
-  // أسوان
   "اسوان": "اسوان",
   "اسوان الجديده": "اسوان الجديده",
   "كوم امبو": "كوم امبو",
@@ -1794,8 +1753,6 @@ const COURIER_SUBZONE_ALIASES = {
   "دراو": "دراو",
   "نصر النوبه": "نصر النوبه",
   "ابو سمبل": "ابو سمبل",
-
-  // البحر الأحمر
   "الغردقه": "الغردقه",
   "الدهار": "الغردقه",
   "الممشا": "الغردقه",
@@ -1806,15 +1763,11 @@ const COURIER_SUBZONE_ALIASES = {
   "راس غارب": "راس غارب",
   "شلاتين": "شلاتين",
   "حلايب": "حلايب",
-
-  // الوادي الجديد
   "الخارجه": "الخارجه",
   "الداخله": "الداخله",
   "الفرافره": "الفرافره",
   "باريس": "باريس",
   "بلاط": "بلاط",
-
-  // مطروح
   "مرسي مطروح": "مرسي مطروح",
   "مطروح": "مرسي مطروح",
   "العلمين": "العلمين",
@@ -1827,16 +1780,12 @@ const COURIER_SUBZONE_ALIASES = {
   "سيوه": "سيوه",
   "سيدي براني": "سيدي براني",
   "النجيله": "النجيله",
-
-  // شمال سيناء
   "العريش": "العريش",
   "الشيخ زويد": "الشيخ زويد",
   "رفح": "رفح",
   "بئر العبد": "بئر العبد",
   "الحسنه": "الحسنه",
   "نخل": "نخل",
-
-  // جنوب سيناء
   "الطور": "الطور",
   "طور سيناء": "الطور",
   "شرم الشيخ": "شرم الشيخ",
@@ -1850,11 +1799,9 @@ const COURIER_SUBZONE_ALIASES = {
 };
 
 
-
 function resolveOrderCourierCommission(order) {
   if (!order) return 0;
 
-  // 1. عمولة صريحة على الأوردر نفسه إن وُجدت (وأكبر من 0)
   const directVal =
     order.courierCommission ??
     order.cShip ??
@@ -1866,7 +1813,6 @@ function resolveOrderCourierCommission(order) {
     if (!Number.isNaN(num) && num > 0) return num;
   }
 
-  // 2. جلب جدول عمولات المناديب
   const courierRates =
     typeof getCourierRatesList === "function" ? getCourierRatesList() : [];
   if (!Array.isArray(courierRates) || courierRates.length === 0) return 0;
@@ -1910,12 +1856,10 @@ function resolveOrderCourierCommission(order) {
   const addrNorm = normalizeText(rawAddress);
   const combinedLocationText = `${rNorm} ${addrNorm}`.trim();
 
-  // استنتاج المنطقة من العنوان إذا لم يكن حقل المنطقة محدداً
   if (!rNorm && addrNorm) {
     rNorm = addrNorm;
   }
 
-  // تطبيق خريطة الأحياء الفرعية (COURIER_SUBZONE_ALIASES) لتحديد المنطقة الرئيسية
   let resolvedAliasRegion = "";
   const aliasesMap =
     typeof COURIER_SUBZONE_ALIASES !== "undefined" && COURIER_SUBZONE_ALIASES
@@ -1926,7 +1870,6 @@ function resolveOrderCourierCommission(order) {
     const aliasNorm = normalizeText(aliasKey);
     if (!aliasNorm) continue;
 
-    // مطابقة كلمة كاملة أو جزء واضح داخل نص العنوان/المنطقة
     const hasAlias =
       rNorm === aliasNorm ||
       combinedLocationText.includes(aliasNorm);
@@ -1970,7 +1913,6 @@ function resolveOrderCourierCommission(order) {
 
   let match = null;
 
-  // أ) تطابق المحافظة + المنطقة (أو المنطقة المستنتجة من الـ alias) بدقة
   if (cNorm && targetRegions.length > 0) {
     const exactMatches = courierRates.filter((item) => {
       const iCity = normalizeText(item.city || item.governorate || item.gov || "");
@@ -1982,7 +1924,6 @@ function resolveOrderCourierCommission(order) {
     match = preferMatchingType(exactMatches);
   }
 
-  // ب) تطابق المحافظة + احتواء المنطقة داخل العنوان/المنطقة أو العكس
   if (!match && cNorm && combinedLocationText) {
     const partialMatches = courierRates.filter((item) => {
       const iCity = normalizeText(item.city || item.governorate || item.gov || "");
@@ -1998,7 +1939,6 @@ function resolveOrderCourierCommission(order) {
     match = preferMatchingType(partialMatches);
   }
 
-  // ج) إذا لم تكن المحافظة محددة في الأوردر، نطابق المنطقة فقط
   if (!match && !cNorm && targetRegions.length > 0) {
     const regionOnlyMatches = courierRates.filter((item) => {
       const iRegion = normalizeText(
@@ -2013,7 +1953,6 @@ function resolveOrderCourierCommission(order) {
     match = preferMatchingType(regionOnlyMatches);
   }
 
-  // د) سعر عام للمحافظة (منطقة فارغة أو "عام" / "كل")
   if (!match && cNorm) {
     const cityGeneralMatches = courierRates.filter((item) => {
       const iCity = normalizeText(item.city || item.governorate || item.gov || "");
@@ -2036,7 +1975,6 @@ function resolveOrderCourierCommission(order) {
   return 0;
 }
 
-
 window.__SAFIRA_STATUS_RULES__ = window.__SAFIRA_STATUS_RULES__ || [];
 
 function extractStatusRulesArray(payload) {
@@ -2048,127 +1986,6 @@ function extractStatusRulesArray(payload) {
   if (Array.isArray(payload.data?.rules)) return payload.data.rules;
   return [];
 }
-
-function getCourierStatusRulesList() {
-  if (Array.isArray(window.__SAFIRA_STATUS_RULES__) && window.__SAFIRA_STATUS_RULES__.length > 0) {
-    return window.__SAFIRA_STATUS_RULES__;
-  }
-  if (Array.isArray(window._cachedStatusRules) && window._cachedStatusRules.length > 0) {
-    return window._cachedStatusRules;
-  }
-  if (Array.isArray(window.appData?.statusRules) && window.appData.statusRules.length > 0) {
-    return window.appData.statusRules;
-  }
-  try {
-    const cached = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
-    if (Array.isArray(cached.statusRules) && cached.statusRules.length > 0) {
-      window.__SAFIRA_STATUS_RULES__ = cached.statusRules;
-      window._cachedStatusRules = cached.statusRules;
-      return cached.statusRules;
-    }
-  } catch {}
-  return [];
-}
-
-function normalizeStatusKey(val) {
-  return String(val || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[أإآا]/g, "ا")
-    .replace(/ى/g, "ي")
-    .replace(/ة/g, "ه")
-    .replace(/\s+/g, " ");
-}
-
-
-
-function findStatusRule(statusName) {
-  const key = normalizeStatusKey(statusName);
-  if (!key) return null;
-  const rules = getAllStatusRules();
-  return rules.find(r => normalizeStatusKey(r?.statusName) === key) || null;
-}
-
-function getAvailableCourierStatuses() {
-  const baseStatuses = ["جديد", "تم التسليم", "مرتجع", "رفض بعد الوصول", "مؤجل"];
-  const rules = typeof getAllStatusRules === "function" ? getAllStatusRules() : [];
-  const result = [];
-  const seen = new Set();
-
-  for (const st of baseStatuses) {
-    const rule = typeof findStatusRule === "function" ? findStatusRule(st) : null;
-    if (rule && (rule.enabled === false || rule.allowCourierSelect === false)) {
-      continue;
-    }
-    const k = typeof normalizeStatusKey === "function" ? normalizeStatusKey(st) : st;
-    if (!seen.has(k)) {
-      seen.add(k);
-      result.push(st);
-    }
-  }
-
-  for (const rule of rules) {
-    const name = String(rule?.statusName || "").trim();
-    if (!name) continue;
-    if (rule.enabled === false || rule.allowCourierSelect === false) continue;
-    const k = typeof normalizeStatusKey === "function" ? normalizeStatusKey(name) : name;
-    if (!seen.has(k)) {
-      seen.add(k);
-      result.push(name);
-    }
-  }
-
-  return result.length ? result : baseStatuses;
-}
-
-function resolveRuleBasedOrderFinancials(order) {
-  const rule = typeof findStatusRule === "function" ? findStatusRule(order?.status) : null;
-  const orderAmt = Number(order?.amount ?? order?.cod ?? 0) || 0;
-  const shipAmt = Number(order?.shippingFee ?? order?.shipping ?? order?.merchantShipping ?? 0) || 0;
-
-  let collected = Number(order?.collectedAmount ?? 0) || 0;
-  if (rule) {
-    if (rule.collectionType === "order_amount") collected = orderAmt;
-    else if (rule.collectionType === "shipping_table") collected = shipAmt;
-    else if (rule.collectionType === "fixed") collected = Number(rule.collectionFixedAmount || 0);
-    else if (rule.collectionType === "percentage") {
-      const pct = Math.min(100, Math.max(1, Number(rule.collectionPercentage || 1)));
-      const basis = rule.collectionBasis === "shipping" ? shipAmt : orderAmt;
-      collected = (basis * pct) / 100;
-    } else if (rule.collectionType === "none" || rule.collectionType === "zero") {
-      collected = 0;
-    }
-  }
-
-  const commission = typeof getDeliveredOrderCommission === "function"
-    ? getDeliveredOrderCommission(order)
-    : (Number(order?.courierCommission ?? order?.cShip ?? order?.commission ?? 0) || 0);
-
-  return {
-    collected: Number(collected.toFixed(2)),
-    commission: Number(commission.toFixed(2)),
-    hasRuleCommission: Boolean(rule && rule.courierCommissionType === "table" && commission > 0)
-  };
-}
-
-function isWarehouseReturnStatus(order) {
-  const st = String(order?.status || "").trim();
-  const key = normalizeStatusKey(st);
-  const builtInReturnKeys = new Set([
-    normalizeStatusKey("مرتجع"),
-    normalizeStatusKey("رفض بعد الوصول"),
-    normalizeStatusKey("رفض وتهرب")
-  ]);
-
-  const rule = findStatusRule(st);
-  const ruleWantsReturn = rule?.warehouseAction === "return_to_warehouse";
-
-  return (builtInReturnKeys.has(key) || ruleWantsReturn) &&
-    order?.warehouseReturnStatus !== "returned_confirmed";
-}
-
-
-window.__SAFIRA_STATUS_RULES__ = window.__SAFIRA_STATUS_RULES__ || [];
 
 function persistStatusRulesEverywhere(rules) {
   const normalized = Array.isArray(rules) ? rules : [];
@@ -2248,10 +2065,7 @@ async function fetchLatestStatusRules() {
       const res = await fetch(url, { cache: "no-store" });
       if (!res.ok) continue;
       const json = await res.json();
-      const candidate = typeof extractStatusRulesArray === "function"
-        ? extractStatusRulesArray(json)
-        : (Array.isArray(json?.statusRules) ? json.statusRules : Array.isArray(json?.data?.statusRules) ? json.data.statusRules : null);
-
+      const candidate = extractStatusRulesArray(json);
       if (Array.isArray(candidate) && candidate.length > 0) {
         return persistStatusRulesEverywhere(candidate);
       }
@@ -2261,7 +2075,22 @@ async function fetchLatestStatusRules() {
   return getAllStatusRules();
 }
 
+function normalizeStatusKey(val) {
+  return String(val || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآا]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/\s+/g, " ");
+}
 
+function findStatusRule(statusName) {
+  const key = normalizeStatusKey(statusName);
+  if (!key) return null;
+  const rules = getAllStatusRules();
+  return rules.find(r => normalizeStatusKey(r?.statusName) === key) || null;
+}
 
 function findMatchingStatusRule(orderStatus) {
   const target = normalizeStatusKey(orderStatus);
@@ -2269,14 +2098,12 @@ function findMatchingStatusRule(orderStatus) {
   const rules = getCourierStatusRulesList();
   if (!Array.isArray(rules) || rules.length === 0) return null;
 
-  // 1. تطابق مباشر مع اسم الحالة أو مفتاحها
   let rule = rules.find((r) => {
     if (!r || r.enabled === false || r.active === false) return false;
     const keys = [r.statusName, r.status, r.name, r.label, r.key].filter(Boolean);
     return keys.some((k) => normalizeStatusKey(k) === target);
   });
 
-  // 2. تطابق جزئي واضح إذا لم يوجد تطابق مباشر
   if (!rule) {
     rule = rules.find((r) => {
       if (!r || r.enabled === false || r.active === false) return false;
@@ -2289,6 +2116,84 @@ function findMatchingStatusRule(orderStatus) {
   }
 
   return rule || null;
+}
+
+function getAvailableCourierStatuses() {
+  const baseStatuses = ["جديد", "تم التسليم", "مرتجع", "رفض بعد الوصول", "مؤجل"];
+  const rules = getAllStatusRules();
+  const result = [];
+  const seen = new Set();
+
+  for (const st of baseStatuses) {
+    const rule = findStatusRule(st);
+    if (rule && (rule.enabled === false || rule.allowCourierSelect === false)) {
+      continue;
+    }
+    const k = normalizeStatusKey(st);
+    if (!seen.has(k)) {
+      seen.add(k);
+      result.push(st);
+    }
+  }
+
+  for (const rule of rules) {
+    const name = String(rule?.statusName || "").trim();
+    if (!name) continue;
+    if (rule.enabled === false || rule.allowCourierSelect === false) continue;
+    const k = normalizeStatusKey(name);
+    if (!seen.has(k)) {
+      seen.add(k);
+      result.push(name);
+    }
+  }
+
+  return result.length ? result : baseStatuses;
+}
+
+function resolveRuleBasedOrderFinancials(order) {
+  const rule = findStatusRule(order?.status);
+  const orderAmt = Number(order?.amount ?? order?.cod ?? 0) || 0;
+  const shipAmt = Number(order?.shippingFee ?? order?.shipping ?? order?.merchantShipping ?? 0) || 0;
+
+  let collected = Number(order?.collectedAmount ?? 0) || 0;
+  if (rule) {
+    if (rule.collectionType === "order_amount") collected = orderAmt;
+    else if (rule.collectionType === "shipping_table") collected = shipAmt;
+    else if (rule.collectionType === "fixed") collected = Number(rule.collectionFixedAmount || 0);
+    else if (rule.collectionType === "percentage") {
+      const pct = Math.min(100, Math.max(1, Number(rule.collectionPercentage || 1)));
+      const basis = rule.collectionBasis === "shipping" ? shipAmt : orderAmt;
+      collected = (basis * pct) / 100;
+    } else if (rule.collectionType === "none" || rule.collectionType === "zero") {
+      collected = 0;
+    }
+  }
+
+  const commission = typeof getDeliveredOrderCommission === "function"
+    ? getDeliveredOrderCommission(order)
+    : (Number(order?.courierCommission ?? order?.cShip ?? order?.commission ?? 0) || 0);
+
+  return {
+    collected: Number(collected.toFixed(2)),
+    commission: Number(commission.toFixed(2)),
+    hasRuleCommission: Boolean(rule && rule.courierCommissionType === "table" && commission > 0)
+  };
+}
+
+function isWarehouseReturnStatus(order) {
+  const st = String(order?.status || "").trim();
+  const key = normalizeStatusKey(st);
+  const builtInReturnKeys = new Set([
+    normalizeStatusKey("مرتجع"),
+    normalizeStatusKey("رفض بعد الوصول"),
+    normalizeStatusKey("رفض وتهرب")
+  ]);
+
+  const rule = findStatusRule(st);
+  const ruleWantsReturn = rule?.warehouseAction === "return_to_warehouse";
+
+  return (builtInReturnKeys.has(key) || ruleWantsReturn) &&
+    order?.warehouseReturnStatus !== "returned_confirmed";
 }
 
 function getFallbackRuleForStatus(statusText) {
@@ -2304,9 +2209,9 @@ function getFallbackRuleForStatus(statusText) {
   if (isDelivered) {
     return {
       statusName: statusText,
-      collectionType: "order_amount", // تحصيل مبلغ الأوردر
-      courierCommissionType: "table", // حسب جدول عمولات المناديب
-      merchantShippingType: "full", // خصم كامل الشحن على التاجر
+      collectionType: "order_amount",
+      courierCommissionType: "table",
+      merchantShippingType: "full",
       warehouseAction: "none",
       damageTarget: "none",
       damageAmountType: "none"
@@ -2317,9 +2222,9 @@ function getFallbackRuleForStatus(statusText) {
     return {
       statusName: statusText,
       collectionType: "zero",
-      courierCommissionType: "table", // يستحق عمولة المندوب من جدول العمولات
-      merchantShippingType: "full", // يُحتسب الشحن على التاجر
-      warehouseAction: "return_to_warehouse", // يظهر في تسليم المرتجعات للمخزن
+      courierCommissionType: "table",
+      merchantShippingType: "full",
+      warehouseAction: "return_to_warehouse",
       damageTarget: "none",
       damageAmountType: "none"
     };
@@ -2351,10 +2256,7 @@ function getFallbackRuleForStatus(statusText) {
 function evaluateOrderByStatusRule(order) {
   const orderAmount = Number(order?.amount ?? order?.cod ?? order?.total ?? 0) || 0;
   const shippingFee = Number(order?.shippingFee ?? order?.shipping ?? order?.deliveryFee ?? 0) || 0;
-  const tableCourierRate =
-    typeof resolveOrderCourierCommission === "function"
-      ? Number(resolveOrderCourierCommission(order) || 0)
-      : 0;
+  const tableCourierRate = Number(resolveOrderCourierCommission(order) || 0);
 
   const matchedRule = findMatchingStatusRule(order?.status);
   const fallbackRule = getFallbackRuleForStatus(order?.status);
@@ -2366,7 +2268,6 @@ function evaluateOrderByStatusRule(order) {
     return Math.min(100, Math.max(1, n));
   };
 
-  // 1. حساب التحصيل من العميل
   let collectedAmount = 0;
   const cType = String(rule.collectionType || "zero");
   if (cType === "order_amount") {
@@ -2379,11 +2280,8 @@ function evaluateOrderByStatusRule(order) {
     const pct = clampPct(rule.collectionPercentage);
     const basis = rule.collectionBasis === "shipping" ? shippingFee : orderAmount;
     collectedAmount = (basis * pct) / 100;
-  } else if (cType === "zero") {
-    collectedAmount = 0;
   }
 
-  // 2. حساب عمولة المندوب
   let courierCommission = 0;
   const mType = String(rule.courierCommissionType || "zero");
   if (mType === "table") {
@@ -2399,11 +2297,8 @@ function evaluateOrderByStatusRule(order) {
         ? orderAmount
         : shippingFee;
     courierCommission = (basis * pct) / 100;
-  } else if (mType === "zero") {
-    courierCommission = 0;
   }
 
-  // 3. حساب شحن التاجر
   let merchantShippingCharge = 0;
   const sType = String(rule.merchantShippingType || "none");
   if (sType === "full") {
@@ -2411,11 +2306,8 @@ function evaluateOrderByStatusRule(order) {
   } else if (sType === "percentage") {
     const pct = clampPct(rule.merchantShippingPercentage);
     merchantShippingCharge = (shippingFee * pct) / 100;
-  } else {
-    merchantShippingCharge = 0;
   }
 
-  // 4. حساب التوالف (إن وجدت)
   let damageAmount = 0;
   const damageTarget = String(rule.damageTarget || "none");
   if (damageTarget !== "none") {
@@ -2425,7 +2317,7 @@ function evaluateOrderByStatusRule(order) {
       const pct = clampPct(rule.damagePercentage);
       damageAmount = (orderAmount * pct) / 100;
     } else {
-      damageAmount = orderAmount; // قيمة الأوردر كاملة افتراضياً
+      damageAmount = orderAmount;
     }
   }
 
@@ -2433,15 +2325,9 @@ function evaluateOrderByStatusRule(order) {
   const merchantDamageDeduction = damageTarget === "merchant" ? damageAmount : 0;
   const companyDamageDeduction = damageTarget === "company" ? damageAmount : 0;
 
-  // صافي مستحقات/عهدة الشركة من حركة هذا الأوردر
-  // (المحصّل - عمولة المندوب - خصم تلف على الشركة إن وُجد)
   const netCompanyAmount = collectedAmount - courierCommission - companyDamageDeduction;
-
-  // صافي ما يخص المندوب (عمولته - أي تلف مسجل على المندوب)
   const netCourierCommission = courierCommission - courierDamageDeduction;
-
-  const requiresWarehouseReturn =
-    String(rule.warehouseAction || "none") === "return_to_warehouse";
+  const requiresWarehouseReturn = String(rule.warehouseAction || "none") === "return_to_warehouse";
 
   const hasFinancialImpact =
     collectedAmount > 0 ||
@@ -2469,7 +2355,6 @@ function evaluateOrderByStatusRule(order) {
 
 
 
-
 const MAX_ORDER_ATTEMPTS = 3;
 
 function getOrderAttemptCount(order) {
@@ -2484,7 +2369,6 @@ function isOrderStatusLockedForCourier(order) {
     return true;
   }
   const st = String(order.status || "").trim();
-  const attempt = getOrderAttemptCount(order);
   const approvedForNewAttempt = Boolean(order.attemptApproved && st === "جديد");
   if (approvedForNewAttempt) {
     return false;
@@ -2522,7 +2406,7 @@ function applyApprovedAttemptFromAdmin(order) {
 
 async function requestAnotherOrderAttempt(orderId) {
   const list = Array.isArray(ordersData) ? ordersData : [];
-  const order = list.find(o => String(o.id) === String(orderId) || String(o.waybill) === String(orderId));
+  const order = list.find(o => String(o?.id) === String(orderId) || String(o?.waybill) === String(orderId));
   if (!order) return;
 
   if (!canRequestAnotherAttempt(order)) {
@@ -2576,15 +2460,15 @@ async function requestAnotherOrderAttempt(orderId) {
   }
 }
 
-
-
-
+function roundCourierMoney(num) {
+  return Math.round((Number(num) || 0) * 100) / 100;
+}
 
 function getRequiredSettlementAmount() {
   const summary = typeof calculateCourierFinancialSummary === "function"
     ? calculateCourierFinancialSummary()
     : { companyShare: 0, remainingCustody: 0 };
-  return Number(summary.remainingCustody ?? summary.custodyDue ?? summary.companyShare ?? 0) || 0;
+  return roundCourierMoney(summary.remainingCustody ?? summary.custodyDue ?? summary.companyShare ?? 0);
 }
 
 function getFinancialEligibleOrders(summary) {
@@ -2593,7 +2477,8 @@ function getFinancialEligibleOrders(summary) {
   }
   const list = Array.isArray(ordersData) ? ordersData : [];
   return list.filter(o => {
-    if (String(o?.status || "").trim() === "تم التسليم") return true;
+    if (!o) return false;
+    if (String(o.status || "").trim() === "تم التسليم") return true;
     const bd = typeof getOrderFinancialBreakdown === "function" ? getOrderFinancialBreakdown(o) : null;
     return Boolean(bd?.hasFinancialImpact);
   });
@@ -2608,12 +2493,19 @@ function openGovPaymentModal() {
     return;
   }
 
-  document.getElementById("splitCashAmount").value = "";
-  document.getElementById("splitWalletAmount").value = "";
-  document.getElementById("splitInstapayAmount").value = "";
-  document.getElementById("modalGovTotalDues").innerText = `${requiredAmount.toLocaleString()} ج.م`;
-  document.getElementById("splitSumDisplay").innerText = "0 ج.م";
-  document.getElementById("splitValidationMsg").innerText = "";
+  const cashEl = document.getElementById("splitCashAmount");
+  const walletEl = document.getElementById("splitWalletAmount");
+  const instapayEl = document.getElementById("splitInstapayAmount");
+  const totalEl = document.getElementById("modalGovTotalDues");
+  const sumEl = document.getElementById("splitSumDisplay");
+  const msgEl = document.getElementById("splitValidationMsg");
+
+  if (cashEl) cashEl.value = "";
+  if (walletEl) walletEl.value = "";
+  if (instapayEl) instapayEl.value = "";
+  if (totalEl) totalEl.innerText = `${requiredAmount.toLocaleString()} ج.م`;
+  if (sumEl) sumEl.innerText = "0 ج.م";
+  if (msgEl) msgEl.innerText = "";
 
   document.getElementById("govPaymentModal")?.classList.remove("hidden");
 }
@@ -2624,14 +2516,15 @@ function calculateSplitTotal() {
   const wallet = Number(document.getElementById("splitWalletAmount")?.value) || 0;
   const instapay = Number(document.getElementById("splitInstapayAmount")?.value) || 0;
 
-  const totalSplit = cash + wallet + instapay;
-  document.getElementById("splitSumDisplay").innerText = `${totalSplit.toLocaleString()} ج.م`;
+  const totalSplit = roundCourierMoney(cash + wallet + instapay);
+  const sumEl = document.getElementById("splitSumDisplay");
+  if (sumEl) sumEl.innerText = `${totalSplit.toLocaleString()} ج.م`;
 
   const msgEl = document.getElementById("splitValidationMsg");
   if (!msgEl) return;
 
   if (totalSplit !== requiredAmount) {
-    msgEl.innerText = `المتبقي: ${(requiredAmount - totalSplit).toLocaleString()} ج.م`;
+    msgEl.innerText = `المتبقي: ${roundCourierMoney(requiredAmount - totalSplit).toLocaleString()} ج.م`;
     msgEl.className = "text-amber-600 font-bold";
   } else {
     msgEl.innerText = "متطابق تماماً ✓";
@@ -2651,7 +2544,7 @@ async function submitGovCompanyPayment() {
   const cash = Number(document.getElementById("splitCashAmount")?.value) || 0;
   const wallet = Number(document.getElementById("splitWalletAmount")?.value) || 0;
   const instapay = Number(document.getElementById("splitInstapayAmount")?.value) || 0;
-  const totalSplit = cash + wallet + instapay;
+  const totalSplit = roundCourierMoney(cash + wallet + instapay);
 
   if (totalSplit !== requiredAmount) {
     showToast(
@@ -2783,6 +2676,7 @@ async function submitCairoDuesRequest() {
     showToast("تعذر إرسال طلب صرف المستحقات إلى السيرفر", "error");
   }
 }
+
 function openNotificationModal() {
   document.getElementById("notificationModal")?.classList.remove("hidden");
 }
@@ -2795,14 +2689,18 @@ function renderNotifications() {
   const container = document.getElementById("notificationListContainer");
   if (!container) return;
   container.innerHTML = "";
-  if (notifications.length === 0) {
+  if (!Array.isArray(notifications) || notifications.length === 0) {
     container.innerHTML = `<div class="text-xs text-slate-400 text-center p-4">لا توجد إشعارات جديدة</div>`;
     return;
   }
+  const escapeFn = typeof escapeCourierHtml === "function"
+    ? escapeCourierHtml
+    : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
   notifications.forEach(n => {
     const div = document.createElement("div");
     div.className = "bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs flex flex-col gap-1";
-    div.innerHTML = `<strong class="text-slate-900">${n.title}</strong><span class="text-slate-600">${n.message}</span><span class="text-[10px] text-slate-400">${n.time}</span>`;
+    div.innerHTML = `<strong class="text-slate-900">${escapeFn(n?.title)}</strong><span class="text-slate-600">${escapeFn(n?.message)}</span><span class="text-[10px] text-slate-400">${escapeFn(n?.time)}</span>`;
     container.appendChild(div);
   });
 }
@@ -2937,7 +2835,7 @@ async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
     }
 
     if (Array.isArray(allShipments) && (courierId || courierName)) {
-      const matched = allShipments.filter(s => {
+      fetchedOrders = allShipments.filter(s => {
         if (s?.isDeleted === true) return false;
         const ids = [
           s?.courierId,
@@ -2963,7 +2861,6 @@ async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
 
         return (courierId && ids.includes(courierId)) || (courierName && names.includes(courierName));
       });
-      fetchedOrders = matched.length > 0 ? matched : allShipments;
     } else {
       fetchedOrders = Array.isArray(allShipments) ? allShipments : [];
     }
@@ -3085,10 +2982,6 @@ async function openCourierPortalWithCloudSync(courier) {
 
   await syncCourierCloudDataBeforeOpen(courier);
 
-  if (typeof fetchLatestStatusRules === "function") {
-    await fetchLatestStatusRules();
-  }
-
   loginBox?.classList.add("hidden");
   dashboardBox?.classList.remove("hidden");
 
@@ -3106,16 +2999,17 @@ async function openCourierPortalWithCloudSync(courier) {
   }
   if (typeof syncCourierShipmentsFromServer === "function") {
     await syncCourierShipmentsFromServer();
-    if (typeof fetchLatestStatusRules === "function") {
-      await fetchLatestStatusRules();
-    }
     if (typeof renderAll === "function") {
       renderAll();
     }
   }
 }
 
+let safiraCourierDomInitialized = false;
 document.addEventListener("DOMContentLoaded", async () => {
+  if (safiraCourierDomInitialized) return;
+  safiraCourierDomInitialized = true;
+
   try {
     if (typeof fetchLatestStatusRules === "function") {
       await fetchLatestStatusRules();
@@ -3135,10 +3029,6 @@ document.addEventListener("DOMContentLoaded", async () => {
           await syncCourierCloudDataBeforeOpen(currentCourier);
         }
 
-        if (typeof fetchLatestStatusRules === "function") {
-          await fetchLatestStatusRules();
-        }
-
         if (typeof applyCourierSessionUI === "function") {
           applyCourierSessionUI(currentCourier);
         }
@@ -3149,9 +3039,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         if (typeof syncCourierShipmentsFromServer === "function") {
           await syncCourierShipmentsFromServer();
-          if (typeof fetchLatestStatusRules === "function") {
-            await fetchLatestStatusRules();
-          }
           if (typeof renderAll === "function") {
             renderAll();
           }
@@ -3164,5 +3051,3 @@ document.addEventListener("DOMContentLoaded", async () => {
     console.error("DOMContentLoaded courier init error:", err);
   }
 });
-
-
