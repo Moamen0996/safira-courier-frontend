@@ -1234,6 +1234,24 @@ function renderOrdersTable() {
       ? `<span class="inline-block mr-1.5 px-2 py-0.5 text-[11px] font-bold rounded-full bg-indigo-100 text-indigo-800">محاولة رقم ${attemptNum}</span>`
       : "";
 
+    const locObj = order.statusLocation;
+    const hasCoords =
+      locObj && Number.isFinite(Number(locObj.lat)) && Number.isFinite(Number(locObj.lng));
+    const isNonNewStatus =
+      currentStatusNorm !== "" && currentStatusNorm !== normalizeSt("جديد");
+
+    const statusLocationHtml = hasCoords
+      ? `<div class="mt-1.5 inline-flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-lg bg-sky-50 border border-sky-200 text-[11px] font-bold text-sky-900">
+           <span>📍</span>
+           <a href="https://www.google.com/maps?q=${encodeURIComponent(locObj.lat)},${encodeURIComponent(locObj.lng)}" target="_blank" rel="noopener noreferrer" class="text-sky-700 hover:underline" dir="ltr">
+             ${Number(locObj.lat).toFixed(5)}, ${Number(locObj.lng).toFixed(5)}
+           </a>
+           ${locObj.accuracy ? `<span class="text-sky-600/80 font-normal">(±${Math.round(locObj.accuracy)}م)</span>` : ""}
+         </div>`
+      : isNonNewStatus
+        ? `<div class="mt-1 text-[11px] font-bold text-slate-400">📍 بدون إحداثيات</div>`
+        : "";
+
     const lockNoticeHtml = isAutoReturnedOutOfCoverage
       ? `<div class="mt-1 text-[11px] font-bold text-rose-600">خارج التغطية (مرتجع تلقائي - مقفول)</div>`
       : isDelivered
@@ -1266,6 +1284,7 @@ function renderOrdersTable() {
           </select>
           ${attemptBadgeHtml}
         </div>
+        ${statusLocationHtml}
         ${lockNoticeHtml}
       </td>
       <td class="p-4">
@@ -1275,7 +1294,6 @@ function renderOrdersTable() {
     tbody.appendChild(tr);
   });
 }
-
 function filterOrders() {
   renderOrdersTable();
 }
