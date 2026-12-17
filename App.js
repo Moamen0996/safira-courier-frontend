@@ -3551,20 +3551,24 @@ if (typeof window.apiRequest !== "function") {
     ? cleanEndpoint
     : `${cleanBase}${cleanEndpoint}`;
 
-  const url = rawUrl.replace(/\/api\/api(\/|$)/gi, "/api$1");
-    
-    const token = getCourierAuthToken();
-    const headers = {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.headers || {})
-    };
+ const url = rawUrl.replace(/\/api\/api(\/|$)/gi, "/api$1");
+  const finalUrl = url.replace(
+    /\/api\/(settlements|dues-requests|attempt-requests)(\?.*)?$/i,
+    (_, scopeName, qs = "") =>
+      `/api/finance?scope=${encodeURIComponent(scopeName.toLowerCase())}${qs ? "&" + qs.slice(1) : ""}`
+  );
 
-    const response = await fetch(url, {
-      ...options,
-      headers
-    });
+  const token = getCourierAuthToken();
+  const headers = {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(options.headers || {})
+  };
 
+  const response = await fetch(finalUrl, {
+    ...options,
+    headers
+  });
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
       const error = new Error(errText || `HTTP ${response.status}`);
