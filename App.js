@@ -3230,7 +3230,7 @@ function buildOrderFieldSummaryText(order, nextStatus) {
   return `بوليصة ${order.waybill || order.id} -> ${nextStatus} | تحصيل متوقع: ${collectAmt.toLocaleString()} ج.م | عمولة: ${commAmt.toLocaleString()} ج.م${lockNote}`;
 }
 
-window.handleOrderStatusChange = function handleOrderStatusChange(orderId, newStatus) {
+function handleOrderStatusChange(orderId, newStatus) {
   const order = (Array.isArray(ordersData) ? ordersData : []).find(
     o => String(o?.id) === String(orderId)
   );
@@ -3284,7 +3284,9 @@ window.handleOrderStatusChange = function handleOrderStatusChange(orderId, newSt
     showToast(`تم تحديث الحالة إلى (${newStatus})`, "success");
   }
   if (typeof renderAll === "function") renderAll();
-};
+}
+
+window.handleOrderStatusChange = handleOrderStatusChange;
 
 const safiraBaseUpdateNotes = typeof updateOrderNotes === "function" ? updateOrderNotes : null;
 window.updateOrderNotes = function updateOrderNotes(id, val) {
