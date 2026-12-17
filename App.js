@@ -3535,18 +3535,24 @@ function setCourierAuthToken(token) {
 if (typeof window.apiRequest !== "function") {
   window.apiRequest = async function apiRequest(endpoint, options = {}) {
     const base = typeof getCourierApiBaseUrl === "function"
-      ? getCourierApiBaseUrl()
-      : "https://safira-logistic.vercel.app/api";
+    ? getCourierApiBaseUrl()
+    : "https://safira-logistic.vercel.app";
 
-    const cleanBase = String(base).replace(/\/+$/, "");
-    const cleanEndpoint = String(endpoint || "").startsWith("/")
-      ? String(endpoint)
-      : `/${String(endpoint || "")}`;
+  const cleanBase = String(base).replace(/\/+$/, "").replace(/\/api$/i, "");
+  let cleanEndpoint = String(endpoint || "").trim();
+  if (!cleanEndpoint.startsWith("/")) {
+    cleanEndpoint = `/${cleanEndpoint}`;
+  }
+  if (!/^\/api(\/|$)/i.test(cleanEndpoint) && !/^https?:\/\//i.test(cleanEndpoint)) {
+    cleanEndpoint = `/api${cleanEndpoint}`;
+  }
 
-    const url = /^https?:\/\//i.test(String(endpoint || ""))
-      ? String(endpoint)
-      : `${cleanBase}${cleanEndpoint}`;
+  const rawUrl = /^https?:\/\//i.test(cleanEndpoint)
+    ? cleanEndpoint
+    : `${cleanBase}${cleanEndpoint}`;
 
+  const url = rawUrl.replace(/\/api\/api(\/|$)/gi, "/api$1");
+    
     const token = getCourierAuthToken();
     const headers = {
       "Content-Type": "application/json",
