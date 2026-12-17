@@ -1225,8 +1225,13 @@ function confirmPostponeDate() {
 }
 
 function closePostponeModal() {
+  activePostponeOrderId = null;
+  const dateInput = document.getElementById("postponeDateInput");
+  if (dateInput) dateInput.value = "";
   document.getElementById("postponeModal")?.classList.add("hidden");
-  renderOrdersTable();
+  if (typeof renderOrdersTable === "function") {
+    renderOrdersTable();
+  }
 }
 
 function getOrderFinancialBreakdown(order) {
