@@ -1165,20 +1165,6 @@ function applyStatusRuleToOrder(order, statusName) {
   return order;
 }
 
-function handleOrderStatusChange(orderId, newStatus) {
-  const order = ordersData.find(o => String(o?.id) === String(orderId));
-  if (!order) return;
-
-  if (newStatus === "مؤجل") {
-    activePostponeOrderId = orderId;
-    document.getElementById("postponeModal")?.classList.remove("hidden");
-  } else {
-    applyStatusRuleToOrder(order, newStatus);
-    Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
-    showToast(`تم تحديث الحالة إلى (${newStatus})`, "success");
-    renderAll();
-  }
-}
 
 function confirmPostponeDate() {
   const dateVal = document.getElementById("postponeDateInput")?.value;
