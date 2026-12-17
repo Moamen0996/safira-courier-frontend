@@ -162,7 +162,7 @@ function isOrderCoveredByCourierRates(order) {
       return (
         iRegion &&
         (targetRegions.includes(iRegion) ||
-          targetRegions.some((tr) => iRegion.includes(tr) || iRegion.includes(tr)))
+          targetRegions.some((tr) => iRegion.includes(tr) || tr.includes(iRegion)))
       );
     });
     if (regionOnlyMatch) return true;
@@ -558,23 +558,6 @@ function switchTab(tabId) {
   if (activeBtn) {
     activeBtn.className = "tab-btn px-5 py-2.5 rounded-xl font-bold text-sm bg-safira-600 text-white shadow-md flex items-center gap-2 transition";
   }
-}
-
-function updateStats() {
-  const list = Array.isArray(ordersData) ? ordersData : [];
-  const setStat = (id, val) => {
-    const el = document.getElementById(id);
-    if (el) el.innerText = val;
-  };
-
-  setStat("statTotal", list.length);
-  setStat("statNew", list.filter(o => o?.status === "جديد").length);
-  setStat("statDelivered", list.filter(o => o?.status === "تم التسليم").length);
-  setStat("statReturned", list.filter(o => o?.status === "مرتجع").length);
-  setStat("statRefusedArrival", list.filter(o => o?.status === "رفض بعد الوصول").length);
-  setStat("statRefusedEscaped", list.filter(o => o?.status === "رفض وتهرب").length);
-  setStat("statPostponed", list.filter(o => o?.status === "مؤجل").length);
-  setStat("ordersCountTab", list.length);
 }
 
 function escapeCourierHtml(value) {
@@ -1798,7 +1781,6 @@ const COURIER_SUBZONE_ALIASES = {
   "راس سدر": "راس سدر"
 };
 
-
 function resolveOrderCourierCommission(order) {
   if (!order) return 0;
 
@@ -2352,8 +2334,6 @@ function evaluateOrderByStatusRule(order) {
     hasFinancialImpact
   };
 }
-
-
 
 const MAX_ORDER_ATTEMPTS = 3;
 
@@ -3732,9 +3712,6 @@ if (safiraBaseRequestAttempt) {
   };
 }
 
-
-
-
 async function openCourierPortalWithCloudSync(courier) {
   const loginBox = document.getElementById("courierLoginOverlay") || document.getElementById("loginOverlay");
   const dashboardBox = document.getElementById("courierDashboard") || document.getElementById("mainDashboard");
@@ -3802,6 +3779,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         if (typeof syncCourierShipmentsFromServer === "function") {
           await syncCourierShipmentsFromServer();
+          if (typeof fetchLatestStatusRules === "function") {
+            await fetchLatestStatusRules();
+          }
           if (typeof renderAll === "function") {
             renderAll();
           }
@@ -3816,24 +3796,23 @@ document.addEventListener("DOMContentLoaded", async () => {
 });
 
 (function initCourierExtensionsUI() {
-        const badge = document.getElementById("offlineQueueBadge");
-        if (!badge) return;
-        const updateQueueBadge = () => {
-            const count = typeof getCourierOfflineQueue === "function" ? getCourierOfflineQueue().length : 0;
-            if (!navigator.onLine) {
-                badge.className = "inline-flex items-center gap-1 bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full font-bold text-[10px] border border-amber-500/30";
-                badge.innerHTML = `<i class="fa-solid fa-wifi"></i> وضع أوفلاين (${count} مؤجل)`;
-            } else if (count > 0) {
-                badge.className = "inline-flex items-center gap-1 bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded-full font-bold text-[10px] border border-blue-500/30";
-                badge.innerHTML = `<i class="fa-solid fa-rotate"></i> بانتظار المزامنة (${count})`;
-            } else {
-                badge.className = "inline-flex items-center gap-1 bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full font-bold text-[10px] border border-slate-700";
-                badge.innerHTML = `<i class="fa-solid fa-cloud-check text-safira-400"></i> متصل ومزامَن`;
-            }
-        };
-        updateQueueBadge();
-        window.addEventListener("online", updateQueueBadge);
-        window.addEventListener("offline", updateQueueBadge);
-        setInterval(updateQueueBadge, 4000);
-    })();
-
+  const badge = document.getElementById("offlineQueueBadge");
+  if (!badge) return;
+  const updateQueueBadge = () => {
+    const count = typeof getCourierOfflineQueue === "function" ? getCourierOfflineQueue().length : 0;
+    if (!navigator.onLine) {
+      badge.className = "inline-flex items-center gap-1 bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full font-bold text-[10px] border border-amber-500/30";
+      badge.innerHTML = `<i class="fa-solid fa-wifi"></i> وضع أوفلاين (${count} مؤجل)`;
+    } else if (count > 0) {
+      badge.className = "inline-flex items-center gap-1 bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded-full font-bold text-[10px] border border-blue-500/30";
+      badge.innerHTML = `<i class="fa-solid fa-rotate"></i> بانتظار المزامنة (${count})`;
+    } else {
+      badge.className = "inline-flex items-center gap-1 bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full font-bold text-[10px] border border-slate-700";
+      badge.innerHTML = `<i class="fa-solid fa-cloud-check text-safira-400"></i> متصل ومزامَن`;
+    }
+  };
+  updateQueueBadge();
+  window.addEventListener("online", updateQueueBadge);
+  window.addEventListener("offline", updateQueueBadge);
+  setInterval(updateQueueBadge, 4000);
+})();
