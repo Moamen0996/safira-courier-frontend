@@ -632,29 +632,58 @@ function handleLogout() {
   showToast("تم تسجيل الخروج بنجاح", "warning");
 }
 
-function sendLiveLocation(lat, lng) {
+let lastSentAt = 0;
+let lastCoords = null;
+let isSendingLocation = false;
+
+function hasMeaningfulLocationChange(lat, lng) {
+  const now = Date.now();
+  const minIntervalMs = 10000; // 10 ثوانٍ كحد أدنى بين الإرسالات
+
+  if (!lastCoords) return now - lastSentAt >= minIntervalMs;
+
+  const latDiff = Math.abs(lat - lastCoords.lat);
+  const lngDiff = Math.abs(lng - lastCoords.lng);
+  const movedEnough = latDiff >= 0.00015 || lngDiff >= 0.00015; // ~15-20 متر تقريباً
+
+  return movedEnough || now - lastSentAt >= minIntervalMs;
+}
+
+async function sendLiveLocation(lat, lng) {
   const courierName = currentCourier?.name || localStorage.getItem("courier_name") || "";
   const courierId = currentCourier?.id || localStorage.getItem("courierId") || "";
   const endpoint = window.SAFIRA_CONFIG?.LOCATION_ENDPOINT || "/api/courier-location";
   if (!endpoint || !courierId) return;
 
-  if (typeof window.apiRequest === "function" && endpoint.startsWith("/")) {
-    window.apiRequest(endpoint, {
-      method: "POST",
-      body: JSON.stringify({ courierId, courierName, lat, lng })
-    }).catch(() => {});
-    return;
-  }
+  if (!hasMeaningfulLocationChange(lat, lng) || isSendingLocation) return;
 
-  fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ courierId, courierName, lat, lng })
-  }).catch(() => {});
+  isSendingLocation = true;
+  const payload = JSON.stringify({ courierId, courierName, lat, lng });
+
+  try {
+    if (typeof window.apiRequest === "function" && endpoint.startsWith("/")) {
+      await window.apiRequest(endpoint, { method: "POST", body: payload });
+    } else {
+      await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload
+      });
+    }
+    lastSentAt = Date.now();
+    lastCoords = { lat, lng };
+  } catch (_) {
+  } finally {
+    isSendingLocation = false;
+  }
 }
 
 function startAutomaticGPSHeartbeat() {
   if (trackingInterval) clearInterval(trackingInterval);
+  if (typeof watchId !== "undefined" && watchId !== null && navigator.geolocation?.clearWatch) {
+    navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+  }
   if (!("geolocation" in navigator)) return;
 
   navigator.geolocation.getCurrentPosition(
@@ -662,7 +691,7 @@ function startAutomaticGPSHeartbeat() {
       sendLiveLocation(position.coords.latitude, position.coords.longitude);
     },
     () => {},
-    { enableHighAccuracy: true }
+    { enableHighAccuracy: true, maximumAge: 10000, timeout: 5000 }
   );
 
   watchId = navigator.geolocation.watchPosition(
@@ -673,7 +702,6 @@ function startAutomaticGPSHeartbeat() {
     { enableHighAccuracy: true, maximumAge: 10000, timeout: 5000 }
   );
 }
-
 function renderAll() {
   if (typeof updateStats === "function") updateStats();
   if (typeof renderOrdersTable === "function") renderOrdersTable();
