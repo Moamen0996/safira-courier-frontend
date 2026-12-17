@@ -391,6 +391,13 @@ async function syncCourierShipmentsFromServer() {
       };
     });
 
+    if (typeof applyOutOfCoverageRulesToOrders === "function") {
+      applyOutOfCoverageRulesToOrders(ordersData, true);
+    }
+    if (typeof saveCourierOrdersToStorage === "function") {
+      saveCourierOrdersToStorage(ordersData);
+    }
+
     const lastUpdatedEl = document.getElementById("lastUpdatedTime");
     if (lastUpdatedEl) {
       lastUpdatedEl.innerText = `آخر تحديث: ${new Date().toLocaleTimeString("ar-EG")}`;
