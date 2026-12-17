@@ -8,6 +8,49 @@ let activePostponeOrderId = null;
 
 let ordersData = [];
 let notifications = [];
+const safiraSeenNotificationKeys = new Set();
+
+function pushCourierNotification(title, message, options = {}) {
+  const {
+    type = "info",
+    toast = false,
+    dedupeKey = "",
+    time = new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })
+  } = options;
+
+  if (dedupeKey) {
+    if (safiraSeenNotificationKeys.has(dedupeKey)) {
+      return null;
+    }
+    safiraSeenNotificationKeys.add(dedupeKey);
+  }
+
+  if (!Array.isArray(notifications)) {
+    notifications = [];
+  }
+
+  const entry = {
+    id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: String(title || "إشعار جديد"),
+    message: String(message || ""),
+    type,
+    time
+  };
+
+  notifications = [entry, ...notifications].slice(0, 60);
+
+  if (typeof renderNotifications === "function") {
+    renderNotifications();
+  }
+  if (typeof updateBadges === "function") {
+    updateBadges();
+  }
+  if (toast && typeof showToast === "function") {
+    showToast(`${entry.title}: ${entry.message}`, type === "error" ? "error" : type === "warning" ? "warning" : "info");
+  }
+
+  return entry;
+}
 
 function getCourierAccountMode(courier = currentCourier) {
   if (!courier) return "settlement";
@@ -213,6 +256,16 @@ function enforceOutOfCoverageReturn(order, syncToServer = false) {
     applyStatusRuleToOrder(order, "مرتجع");
   }
 
+  const waybillLabel = order.waybill || order.id || "";
+  pushCourierNotification(
+    "شحنة خارج التغطية",
+    `تم تحويل البوليصة (${waybillLabel}) تلقائياً إلى مرتجع لخروجها عن نطاق التغطية`,
+    {
+      type: "warning",
+      dedupeKey: `out-of-coverage:${String(order.id || order.waybill || "")}`
+    }
+  );
+
   if (syncToServer && !alreadyReturned && typeof pushOrderStatusToServer === "function") {
     pushOrderStatusToServer(order).catch(() => {});
   }
@@ -231,13 +284,17 @@ function applyOutOfCoverageRulesToOrders(ordersList = ordersData, syncToServer =
   }
 
   if (changedCount > 0) {
-    try {
-      const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
-      localStorage.setItem("app_shipping_data", JSON.stringify({
-        ...prevCache,
-        orders: list
-      }));
-    } catch (_) {}
+    if (typeof saveCourierOrdersToStorage === "function") {
+      saveCourierOrdersToStorage(list);
+    } else {
+      try {
+        const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
+        localStorage.setItem("app_shipping_data", JSON.stringify({
+          ...prevCache,
+          orders: list
+        }));
+      } catch (_) {}
+    }
   }
 
   return changedCount;
@@ -249,7 +306,11 @@ async function pushOrderStatusToServer(order) {
   const shipmentId = String(order.id || order._id || order.waybill || "").trim();
   if (!shipmentId) return;
 
-  const token = (currentCourier && currentCourier.token) || localStorage.getItem("courier_token") || "";
+  const token =
+    (currentCourier && currentCourier.token) ||
+    sessionStorage.getItem("courier_token") ||
+    localStorage.getItem("courier_token") ||
+    "";
   const headers = token ? { Authorization: `Bearer ${token}` } : {};
 
   const lifecyclePayload = {
@@ -313,7 +374,11 @@ async function syncCourierShipmentsFromServer() {
   const courierId = String(currentCourier.id || currentCourier._id || "").trim().toLowerCase();
   const courierName = String(currentCourier.name || "").trim().toLowerCase();
   const courierUsername = String(currentCourier.username || currentCourier.code || "").trim().toLowerCase();
-  const token = currentCourier.token || localStorage.getItem("courier_token") || "";
+  const token =
+    currentCourier.token ||
+    sessionStorage.getItem("courier_token") ||
+    localStorage.getItem("courier_token") ||
+    "";
   const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
 
   try {
@@ -360,6 +425,7 @@ async function syncCourierShipmentsFromServer() {
       return idMatch || userMatch || nameMatch;
     });
 
+    const hadExistingOrders = Array.isArray(ordersData) && ordersData.length > 0;
     const previousByKey = new Map(
       (Array.isArray(ordersData) ? ordersData : []).map(o => [
         String(o.id || o._id || o.waybill || "").trim(),
@@ -367,10 +433,56 @@ async function syncCourierShipmentsFromServer() {
       ])
     );
 
+    const newlyAssignedWaybills = [];
+
     ordersData = matchedShipments.map((item, idx) => {
       const normalized = typeof normalizeShipment === "function" ? normalizeShipment(item, idx) : item;
       const key = String(normalized.id || item._id || normalized.waybill || "").trim();
       const prev = previousByKey.get(key);
+      const waybillText = normalized.waybill || key;
+
+      if (!prev && hadExistingOrders) {
+        newlyAssignedWaybills.push(waybillText);
+      }
+
+      if (prev) {
+        const prevStatus = String(prev.status || "").trim();
+        const nextStatus = String(normalized.status || "").trim();
+        if (prevStatus && nextStatus && prevStatus !== nextStatus && !prev.autoReturnedOutOfCoverage) {
+          pushCourierNotification(
+            "تحديث حالة شحنة من الإدارة",
+            `تم تغيير حالة البوليصة (${waybillText}) من (${prevStatus}) إلى (${nextStatus})`,
+            {
+              type: "info",
+              dedupeKey: `order-status:${key}:${nextStatus}`
+            }
+          );
+        }
+
+        const wasWhApproved = Boolean(prev.warehouseApproved) || prev.warehouseReturnStatus === "approved" || prev.warehouseReturnStatus === "returned_confirmed";
+        const isWhApproved = Boolean(item.warehouseApproved) || item.warehouseReturnStatus === "approved" || item.warehouseReturnStatus === "returned_confirmed";
+        if (!wasWhApproved && isWhApproved) {
+          pushCourierNotification(
+            "اعتماد مرتجع بالمخزن",
+            `تم اعتماد استلام المرتجع للبوليصة (${waybillText}) في المخزن`,
+            {
+              type: "success",
+              dedupeKey: `wh-approved:${key}`
+            }
+          );
+        }
+
+        if (!prev.attemptApproved && Boolean(item.attemptApproved)) {
+          pushCourierNotification(
+            "اعتماد محاولة جديدة",
+            `وافقت الإدارة على فتح محاولة تسليم جديدة للبوليصة (${waybillText})`,
+            {
+              type: "success",
+              dedupeKey: `attempt-approved:${key}:${item.attemptNumber || item.attemptCount || ""}`
+            }
+          );
+        }
+      }
 
       return {
         ...normalized,
@@ -390,6 +502,18 @@ async function syncCourierShipmentsFromServer() {
           : (Array.isArray(prev?.lifecycleHistory) ? prev.lifecycleHistory : [])
       };
     });
+
+    if (newlyAssignedWaybills.length > 0) {
+      pushCourierNotification(
+        "شحنات جديدة مخصصة لك",
+        `تم إضافة ${newlyAssignedWaybills.length} شحنة جديدة (${newlyAssignedWaybills.slice(0, 3).join("، ")})`,
+        {
+          type: "info",
+          toast: true,
+          dedupeKey: `new-shipments:${newlyAssignedWaybills.join("|")}`
+        }
+      );
+    }
 
     if (typeof applyOutOfCoverageRulesToOrders === "function") {
       applyOutOfCoverageRulesToOrders(ordersData, true);
@@ -484,8 +608,18 @@ function handleLogout() {
   currentCourier = null;
   ordersData = [];
   notifications = [];
+  safiraSeenNotificationKeys.clear();
+
+  if (typeof setCourierAuthToken === "function") {
+    setCourierAuthToken("");
+  } else {
+    sessionStorage.removeItem("courier_token");
+    localStorage.removeItem("courier_token");
+  }
+
   sessionStorage.removeItem("safira_active_courier");
-  localStorage.removeItem("courier_token");
+  localStorage.removeItem("courier_name");
+  localStorage.removeItem("courierId");
 
   if (trackingInterval) clearInterval(trackingInterval);
   if (watchId && navigator.geolocation) navigator.geolocation.clearWatch(watchId);
@@ -643,9 +777,12 @@ function confirmCourierOrderReceipt(orderId) {
     saveCourierOrdersToStorage(ordersData);
   }
 
-  if (typeof pushOrderStatusToServer === "function") {
+  if (typeof enqueueOrPushOrderUpdate === "function") {
+    enqueueOrPushOrderUpdate(order);
+  } else if (typeof pushOrderStatusToServer === "function") {
     Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
   }
+
   if (typeof showToast === "function") {
     showToast(`تم تأكيد استلام البوليصة (${order.waybill || order.id})`, "success");
   }
@@ -817,16 +954,31 @@ function submitOrderReturnToWarehouse(orderId) {
   order.courierChangedAt = order.courierChangedAt || nowIso;
   order.returnedAt = order.returnedAt || nowIso;
 
+  if (typeof appendShipmentLifecycleEvent === "function") {
+    appendShipmentLifecycleEvent(order, "return_assigned_to_warehouse", courierName, {
+      warehouseReceiverName: receiverName
+    });
+  }
+
   if (typeof saveCourierOrdersToStorage === "function") {
     saveCourierOrdersToStorage(ordersData);
   }
 
-  if (typeof pushOrderStatusToServer === "function") {
-    Promise.resolve(pushOrderStatusToServer(order))
-      .then(() => {
-        if (typeof renderAll === "function") renderAll();
-      })
-      .catch(() => {});
+  if (typeof enqueueOrPushOrderUpdate === "function") {
+    enqueueOrPushOrderUpdate(order);
+  } else if (typeof pushOrderStatusToServer === "function") {
+    Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
+  }
+
+  if (typeof pushCourierNotification === "function") {
+    pushCourierNotification(
+      "إسناد مرتجع للمخزن",
+      `تم إسناد البوليصة (${order.waybill || order.id}) للمخزن باسم (${receiverName})`,
+      {
+        type: "info",
+        dedupeKey: `return-assigned:${order.id}:${nowIso}`
+      }
+    );
   }
 
   if (typeof showToast === "function") {
@@ -1104,8 +1256,17 @@ function updateOrderNotes(id, val) {
   const order = ordersData.find(x => String(x?.id) === String(id));
   if (!order) return;
   order.notes = val;
-  Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
-  showToast("تم حفظ الملاحظة", "success");
+  if (typeof saveCourierOrdersToStorage === "function") {
+    saveCourierOrdersToStorage(ordersData);
+  }
+  if (typeof enqueueOrPushOrderUpdate === "function") {
+    enqueueOrPushOrderUpdate(order);
+  } else if (typeof pushOrderStatusToServer === "function") {
+    Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
+  }
+  if (typeof showToast === "function") {
+    showToast("تم حفظ الملاحظة", "success");
+  }
 }
 
 function normalizeShipment(s, idx = 0) {
@@ -1133,6 +1294,8 @@ function normalizeShipment(s, idx = 0) {
     custodyReturned: Boolean(s.custodyReturned),
     custodyApproved: Boolean(s.custodyApproved),
     custodyPending: Boolean(s.custodyPending),
+    custodyReturnedAmount: Number(s.custodyReturnedAmount ?? 0) || 0,
+    custodyPendingAmount: Number(s.custodyPendingAmount ?? 0) || 0,
     settled: Boolean(s.settled)
   };
 }
@@ -1159,12 +1322,13 @@ function applyStatusRuleToOrder(order, statusName) {
       if (!order.warehouseReturnStatus) {
         order.warehouseReturnStatus = "pending_warehouse_return";
       }
+    } else if (!evalRes.requiresWarehouseReturn && order.warehouseReturnStatus === "pending_warehouse_return") {
+      order.warehouseReturnStatus = null;
     }
   }
 
   return order;
 }
-
 
 function confirmPostponeDate() {
   const dateVal = document.getElementById("postponeDateInput")?.value;
@@ -1207,17 +1371,29 @@ function confirmPostponeDate() {
       Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
     }
 
-    if (typeof showToast === "function") {
-      showToast(
-        order.status === "مرتجع"
-          ? "تم تحويل الأوردر آلياً إلى مرتجع لتجاوز التأجيل أسبوعاً"
-          : "تم تأجيل الأوردر بنجاح",
-        "success"
-      );
+    const waybillLabel = order.waybill || order.id || "";
+    if (order.status === "مرتجع") {
+      if (typeof pushCourierNotification === "function") {
+        pushCourierNotification(
+          "تحويل تلقائي إلى مرتجع",
+          `تم تحويل البوليصة (${waybillLabel}) إلى مرتجع لتجاوز موعد التأجيل 7 أيام (${dateVal})`,
+          {
+            type: "warning",
+            dedupeKey: `postpone-return:${order.id}:${dateVal}`
+          }
+        );
+      }
+      if (typeof showToast === "function") {
+        showToast("تم تحويل الأوردر آلياً إلى مرتجع لتجاوز التأجيل أسبوعاً", "success");
+      }
+    } else if (typeof showToast === "function") {
+      showToast("تم تأجيل الأوردر بنجاح", "success");
     }
   }
 
   activePostponeOrderId = null;
+  const dateInput = document.getElementById("postponeDateInput");
+  if (dateInput) dateInput.value = "";
   document.getElementById("postponeModal")?.classList.add("hidden");
   if (typeof renderAll === "function") {
     renderAll();
@@ -1272,6 +1448,9 @@ function getOrderFinancialBreakdown(order) {
 
 function calculateCourierFinancialSummary() {
   const list = Array.isArray(ordersData) ? ordersData : [];
+  const roundMoney = typeof roundCourierMoney === "function"
+    ? roundCourierMoney
+    : (n) => Math.round((Number(n) || 0) * 100) / 100;
 
   const financialEntries = list
     .map(order => ({
@@ -1285,34 +1464,66 @@ function calculateCourierFinancialSummary() {
 
   const deliveredOrders = financialEntries.map(item => item.order);
 
-  const totalCollected = financialEntries.reduce(
-    (sum, { evalData }) => sum + (Number(evalData.collectedAmount) || 0),
-    0
+  const totalCollected = roundMoney(
+    financialEntries.reduce(
+      (sum, { evalData }) => sum + (Number(evalData?.collectedAmount) || 0),
+      0
+    )
   );
 
-  const totalCommission = financialEntries.reduce(
-    (sum, { evalData }) => sum + (Number(evalData.netCourierCommission ?? evalData.courierCommission) || 0),
-    0
+  const totalCommission = roundMoney(
+    financialEntries.reduce(
+      (sum, { evalData }) => sum + (Number(evalData?.netCourierCommission ?? evalData?.courierCommission) || 0),
+      0
+    )
   );
 
-  const grossCustody = financialEntries.reduce((sum, { evalData }) => {
-    const netComp = Number(evalData.netCompanyAmount);
-    const fallbackNet = (Number(evalData.collectedAmount) || 0) - (Number(evalData.courierCommission) || 0);
-    return sum + (Number.isNaN(netComp) ? fallbackNet : netComp);
-  }, 0);
-
-  const returnedCustody = financialEntries.reduce((sum, { order, evalData }) => {
-    if (order.custodyReturned || order.custodyApproved || order.settled) {
-      const netComp = Number(evalData.netCompanyAmount);
-      const fallbackNet = (Number(evalData.collectedAmount) || 0) - (Number(evalData.courierCommission) || 0);
+  const grossCustody = roundMoney(
+    financialEntries.reduce((sum, { evalData }) => {
+      const netComp = Number(evalData?.netCompanyAmount);
+      const fallbackNet = (Number(evalData?.collectedAmount) || 0) - (Number(evalData?.courierCommission) || 0);
       return sum + (Number.isNaN(netComp) ? fallbackNet : netComp);
-    }
-    return sum;
-  }, 0);
+    }, 0)
+  );
 
-  const remainingCustody = Math.max(0, grossCustody - returnedCustody);
+  const returnedCustody = roundMoney(
+    financialEntries.reduce((sum, { order, evalData }) => {
+      const netComp = Number(evalData?.netCompanyAmount);
+      const fallbackNet = (Number(evalData?.collectedAmount) || 0) - (Number(evalData?.courierCommission) || 0);
+      const fullNet = Math.max(0, roundMoney(Number.isNaN(netComp) ? fallbackNet : netComp));
+
+      if (order?.custodyReturned || order?.custodyApproved || order?.settled) {
+        return sum + fullNet;
+      }
+      const partialReturned = Number(order?.custodyReturnedAmount || 0) || 0;
+      return sum + Math.min(fullNet, Math.max(0, roundMoney(partialReturned)));
+    }, 0)
+  );
+
+  const pendingCustody = roundMoney(
+    financialEntries.reduce((sum, { order, evalData }) => {
+      const netComp = Number(evalData?.netCompanyAmount);
+      const fallbackNet = (Number(evalData?.collectedAmount) || 0) - (Number(evalData?.courierCommission) || 0);
+      const fullNet = Math.max(0, roundMoney(Number.isNaN(netComp) ? fallbackNet : netComp));
+
+      const alreadyReturned = (order?.custodyReturned || order?.custodyApproved || order?.settled)
+        ? fullNet
+        : Math.min(fullNet, Math.max(0, roundMoney(Number(order?.custodyReturnedAmount || 0) || 0)));
+
+      const remainingOnOrder = Math.max(0, roundMoney(fullNet - alreadyReturned));
+      if (remainingOnOrder <= 0) return sum;
+
+      if (order?.custodyPending && !Number(order?.custodyPendingAmount)) {
+        return sum + remainingOnOrder;
+      }
+      const partialPending = Number(order?.custodyPendingAmount || 0) || 0;
+      return sum + Math.min(remainingOnOrder, Math.max(0, roundMoney(partialPending)));
+    }, 0)
+  );
+
+  const remainingCustody = Math.max(0, roundMoney(grossCustody - returnedCustody - pendingCustody));
   const companyShare = remainingCustody;
-  const custodyReturned = remainingCustody === 0 && grossCustody > 0;
+  const custodyReturned = remainingCustody === 0 && pendingCustody === 0 && grossCustody > 0;
 
   return {
     deliveredOrders,
@@ -1321,6 +1532,7 @@ function calculateCourierFinancialSummary() {
     totalCommission,
     grossCustody,
     returnedCustody,
+    pendingCustody,
     remainingCustody,
     companyShare,
     custodyReturned
@@ -1373,14 +1585,21 @@ function renderFinancials() {
   const collectedTotal = Number(summary.totalCollected ?? 0);
   const commissionTotal = Number(summary.totalCommission ?? 0);
   const custodyDue = Number(summary.remainingCustody ?? summary.custodyDue ?? summary.companyShare ?? 0);
+  const pendingCustodyTotal = Number(summary.pendingCustody ?? 0);
   const hasFinancialItems = entries.length > 0;
-  const custodyReturned = Boolean(summary.custodyReturned || summary.isCustodyReturned || (hasFinancialItems && custodyDue === 0));
+  const custodyReturned = Boolean(
+    summary.custodyReturned ||
+    summary.isCustodyReturned ||
+    (hasFinancialItems && custodyDue === 0 && pendingCustodyTotal === 0)
+  );
 
   const custodyBadge = !hasFinancialItems
     ? `<span class="bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full font-bold">لا توجد عهدة</span>`
     : custodyReturned
       ? `<span class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold">تم رد العهدة ✓</span>`
-      : `<span class="bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-bold">بانتظار رد العهدة</span>`;
+      : pendingCustodyTotal > 0 && custodyDue === 0
+        ? `<span class="bg-blue-100 text-blue-800 px-2.5 py-0.5 rounded-full font-bold">عهدة قيد المراجعة</span>`
+        : `<span class="bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-bold">بانتظار رد العهدة</span>`;
 
   const canRequestDues = custodyReturned && commissionTotal > 0;
 
@@ -1392,7 +1611,7 @@ function renderFinancials() {
          <button type="button" onclick="openGovPaymentModal()" class="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition">
            رد العهدة أولاً
          </button>
-         <button type="button" onclick="openCairoDuesModal()" ${!canRequestDues ? 'disabled title="يجب رد العهدة واعتمادها أولاً قبل طلب صرف المستحقات"' : ''} class="px-5 py-2.5 ${canRequestDues ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-600 opacity-50 cursor-not-allowed'} text-white font-bold rounded-xl text-xs transition">
+         <button type="button" onclick="openCairoDuesModal()" ${!canRequestDues ? 'disabled title="يجب رد العهدة بالكامل واعتمادها أولاً قبل طلب صرف المستحقات"' : ''} class="px-5 py-2.5 ${canRequestDues ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-600 opacity-50 cursor-not-allowed'} text-white font-bold rounded-xl text-xs transition">
            طلب صرف المستحقات
          </button>
        </div>`;
@@ -1401,6 +1620,10 @@ function renderFinancials() {
   if (modalDuesEl) {
     modalDuesEl.innerText = `${commissionTotal.toLocaleString()} ج.م`;
   }
+
+  const pendingNoteHtml = pendingCustodyTotal > 0
+    ? ` | قيد اعتماد الإدارة: <strong class="text-sky-300">${pendingCustodyTotal.toLocaleString()} ج.م</strong>`
+    : "";
 
   banner.innerHTML = `
     <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-700 pb-4">
@@ -1411,7 +1634,7 @@ function renderFinancials() {
         </div>
         <div class="text-xs text-slate-300 mt-1">
           إجمالي المحصّل: <strong class="text-white">${collectedTotal.toLocaleString()} ج.م</strong>
-          | عهدة الشركة واجبة الرد: <strong class="text-amber-300">${custodyDue.toLocaleString()} ج.م</strong>
+          | عهدة متاحة للرد: <strong class="text-amber-300">${custodyDue.toLocaleString()} ج.م</strong>${pendingNoteHtml}
           | مستحقاتك (العمولات): <strong class="text-emerald-300">${commissionTotal.toLocaleString()} ج.م</strong>
         </div>
       </div>
@@ -1964,7 +2187,7 @@ function resolveOrderCourierCommission(order) {
       return (
         iRegion &&
         (targetRegions.includes(iRegion) ||
-          targetRegions.some((tr) => tr.includes(iRegion) || iRegion.includes(tr)))
+          targetRegions.some((tr) => iRegion.includes(tr) || iRegion.includes(tr)))
       );
     });
     match = preferMatchingType(regionOnlyMatches);
@@ -2416,6 +2639,27 @@ function applyApprovedAttemptFromAdmin(order) {
   order.attemptApproved = true;
   order.attemptRequestStatus = "approved";
   order.status = "جديد";
+
+  if (typeof appendShipmentLifecycleEvent === "function") {
+    appendShipmentLifecycleEvent(order, "attempt_approved_by_admin", "الإدارة", {
+      attemptNumber: nextAttempt
+    });
+  }
+  if (typeof saveCourierOrdersToStorage === "function") {
+    saveCourierOrdersToStorage(ordersData);
+  }
+  if (typeof pushCourierNotification === "function") {
+    pushCourierNotification(
+      "اعتماد محاولة جديدة",
+      `تمت الموافقة على محاولة رقم (${nextAttempt}) للبوليصة (${order.waybill || order.id})`,
+      {
+        type: "success",
+        toast: true,
+        dedupeKey: `attempt-approved-fn:${order.id}:${nextAttempt}`
+      }
+    );
+  }
+
   return { ok: true, attemptNumber: nextAttempt };
 }
 
@@ -2442,6 +2686,10 @@ async function requestAnotherOrderAttempt(orderId) {
   order.attemptApproved = false;
   order.requestedAttemptNumber = requestedAttempt;
 
+  if (typeof saveCourierOrdersToStorage === "function") {
+    saveCourierOrdersToStorage(ordersData);
+  }
+
   try {
     if (typeof window.apiRequest === "function") {
       await window.apiRequest("/api/attempt-requests", {
@@ -2456,16 +2704,39 @@ async function requestAnotherOrderAttempt(orderId) {
           requestedAttempt,
           status: "pending"
         })
-      }).catch(() => {});
+      });
+    }
+
+    if (typeof recordCourierRequestEntry === "function") {
+      recordCourierRequestEntry({
+        type: "attempt",
+        label: `طلب محاولة رقم ${requestedAttempt}`,
+        amount: 0,
+        ref: order.waybill || order.id,
+        status: "قيد المراجعة"
+      });
     }
 
     if (typeof pushOrderStatusToServer === "function") {
       await pushOrderStatusToServer(order).catch(() => {});
     }
 
+    if (typeof pushCourierNotification === "function") {
+      pushCourierNotification(
+        "إرسال طلب محاولة",
+        `تم إرسال طلب محاولة رقم (${requestedAttempt}) للبوليصة (${order.waybill || order.id}) إلى الإدارة`,
+        {
+          type: "info",
+          dedupeKey: `attempt-req-sent:${order.id}:${requestedAttempt}`
+        }
+      );
+    }
+
     if (typeof showToast === "function") {
       showToast(`تم إرسال طلب محاولة رقم ${requestedAttempt} إلى الإدارة للاعتماد`, "success");
     }
+  } catch (err) {
+    console.warn("Attempt request sync warning:", err);
   } finally {
     if (typeof renderAll === "function") {
       renderAll();
@@ -2775,6 +3046,18 @@ async function submitGovCompanyPayment() {
         status: "قيد المراجعة"
       });
     }
+    if (typeof pushCourierNotification === "function") {
+      pushCourierNotification(
+        remainingCustodyAfter > 0 ? "إرسال رد عهدة جزئي" : "إرسال طلب رد عهدة",
+        remainingCustodyAfter > 0
+          ? `تم إرسال دفعة بقيمة (${totalSplit.toLocaleString()} ج.م) إلى (${receiver}) وتبقى (${remainingCustodyAfter.toLocaleString()} ج.م)`
+          : `تم إرسال طلب رد العهدة بقيمة (${totalSplit.toLocaleString()} ج.م) إلى (${receiver})`,
+        {
+          type: "info",
+          dedupeKey: `settlement-sent:${payload.createdAt}:${totalSplit}`
+        }
+      );
+    }
     if (typeof renderFinancials === "function") {
       renderFinancials();
     }
@@ -2793,6 +3076,9 @@ async function submitGovCompanyPayment() {
       order.custodyPendingAmount = prevPendingAmount;
       order.custodyPending = prevPendingFlag;
     });
+    if (typeof saveCourierOrdersToStorage === "function") {
+      saveCourierOrdersToStorage(ordersData);
+    }
     console.error("Settlement error:", error);
     if (typeof showToast === "function") {
       showToast("تعذر إرسال طلب رد العهدة إلى السيرفر", "error");
@@ -2872,6 +3158,16 @@ async function submitCairoDuesRequest() {
         status: "قيد المراجعة"
       });
     }
+    if (typeof pushCourierNotification === "function") {
+      pushCourierNotification(
+        "إرسال طلب صرف مستحقات",
+        `تم إرسال طلب صرف مستحقات بقيمة (${totalCommission.toLocaleString()} ج.م) عبر (${method})`,
+        {
+          type: "info",
+          dedupeKey: `dues-sent:${totalCommission}:${method}:${Date.now().toString().slice(0, -3)}`
+        }
+      );
+    }
     if (typeof showToast === "function") {
       showToast("تم إرسال طلب صرف المستحقات بنجاح للإدارة", "success");
     }
@@ -2911,6 +3207,7 @@ function renderNotifications() {
     container.appendChild(div);
   });
 }
+
 function showToast(message, type = "success") {
   const container = document.getElementById("toastContainer");
   if (!container) return;
@@ -3123,6 +3420,10 @@ async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
       }
     }
 
+    if (typeof saveCourierOrdersToStorage === "function") {
+      saveCourierOrdersToStorage(normalizedOrders);
+    }
+
     try {
       const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
       const nextCache = {
@@ -3151,9 +3452,25 @@ async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
   } catch (err) {
     console.warn("Courier pre-open cloud sync fallback to cache:", err);
     try {
+      const courierCacheKey = typeof SAFIRA_COURIER_ORDERS_KEY !== "undefined"
+        ? SAFIRA_COURIER_ORDERS_KEY
+        : "safira_courier_orders_cache_v1";
+      let cachedOrders = null;
+
+      try {
+        const directOrders = JSON.parse(localStorage.getItem(courierCacheKey) || "null");
+        if (Array.isArray(directOrders) && directOrders.length > 0) {
+          cachedOrders = directOrders;
+        }
+      } catch (_) {}
+
       const cached = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
-      if (Array.isArray(cached.orders)) {
-        const normalizedCached = cached.orders.map((item, idx) =>
+      if (!cachedOrders && Array.isArray(cached.orders)) {
+        cachedOrders = cached.orders;
+      }
+
+      if (Array.isArray(cachedOrders)) {
+        const normalizedCached = cachedOrders.map((item, idx) =>
           typeof normalizeShipment === "function" ? normalizeShipment(item, idx) : item
         );
         window.ordersData = normalizedCached;
@@ -3186,7 +3503,7 @@ const SAFIRA_COURIER_ORDERS_KEY = "safira_courier_orders_cache_v1";
 
 window.courierRequestsLog = Array.isArray(window.courierRequestsLog)
   ? window.courierRequestsLog
-  : loadCourierRequestsLog();
+  : (typeof loadCourierRequestsLog === "function" ? loadCourierRequestsLog() : []);
 
 let safiraCustodySyncTimer = null;
 let safiraOfflineFlushing = false;
@@ -3306,9 +3623,13 @@ function initCourierDashboard(courier = currentCourier) {
   if (typeof startAutomaticGPSHeartbeat === "function") {
     startAutomaticGPSHeartbeat();
   }
-  startCustodyAndRequestsSyncLoop();
+  if (typeof startCustodyAndRequestsSyncLoop === "function") {
+    startCustodyAndRequestsSyncLoop();
+  }
   flushCourierOfflineQueue().catch(() => {});
-  renderCourierRequestsLog();
+  if (typeof renderCourierRequestsLog === "function") {
+    renderCourierRequestsLog();
+  }
 }
 
 // 3. مصادقة سيرفرية مع دعم التوكن
@@ -3401,12 +3722,17 @@ window.handleLogin = async function handleLogin() {
     }
 
     const matchedCourier = authResult.courier;
+    const resolvedToken = authResult.token || matchedCourier.token || getCourierAuthToken() || null;
+    if (resolvedToken) {
+      setCourierAuthToken(resolvedToken);
+    }
+
     currentCourier = {
       ...matchedCourier,
       id: matchedCourier._id || matchedCourier.id || matchedCourier.username || usernameInput,
       name: matchedCourier.name || matchedCourier.fullName || matchedCourier.username || usernameInput,
       zone: matchedCourier.zone || matchedCourier.governorate || matchedCourier.region || "نطاق محدد من الإدارة",
-      token: authResult.token || matchedCourier.token || getCourierAuthToken() || null
+      token: resolvedToken
     };
 
     localStorage.setItem("courier_name", currentCourier.name);
@@ -3422,7 +3748,9 @@ window.handleLogin = async function handleLogin() {
     if (typeof syncCourierShipmentsFromServer === "function") {
       await syncCourierShipmentsFromServer();
     }
-    await syncCustodyAndRequestsStatusFromServer();
+    if (typeof syncCustodyAndRequestsStatusFromServer === "function") {
+      await syncCustodyAndRequestsStatusFromServer();
+    }
   } catch (error) {
     console.error("Courier login failed:", error);
     if (safiraBaseHandleLogin && error?.status !== 401) {
@@ -3513,6 +3841,17 @@ function handleOrderStatusChange(orderId, newStatus) {
   saveCourierOrdersToStorage(ordersData);
   enqueueOrPushOrderUpdate(order);
 
+  if (typeof pushCourierNotification === "function") {
+    pushCourierNotification(
+      "تحديث حالة شحنة",
+      `تم تحديث حالة البوليصة (${order.waybill || order.id}) إلى (${newStatus})`,
+      {
+        type: "success",
+        dedupeKey: `courier-status-update:${order.id}:${newStatus}:${Date.now().toString().slice(0, -3)}`
+      }
+    );
+  }
+
   if (typeof showToast === "function") {
     showToast(`تم تحديث الحالة إلى (${newStatus})`, "success");
   }
@@ -3571,6 +3910,29 @@ function enqueueCourierAction(endpoint, method, payload, dedupeKey = "") {
   return item;
 }
 
+function buildOfflineOrderPayload(order) {
+  const shipmentId = String(order.id || order._id || order.waybill || "").trim();
+  return {
+    id: shipmentId,
+    _id: order._id || shipmentId,
+    waybill: order.waybill || shipmentId,
+    status: order.status,
+    notes: order.notes || "",
+    note: order.notes || "",
+    postponeDate: order.postponeDate || null,
+    warehouseReceived: Boolean(order.warehouseReceived),
+    receivedAt: order.receivedAt || null,
+    returnAssignedToWarehouse: Boolean(order.returnAssignedToWarehouse),
+    warehouseReturnStatus: order.warehouseReturnStatus || null,
+    warehouseReceiverName: order.warehouseReceiverName || "",
+    custodyPending: Boolean(order.custodyPending),
+    custodyPendingAmount: Number(order.custodyPendingAmount || 0) || 0,
+    custodyReturned: Boolean(order.custodyReturned),
+    custodyReturnedAmount: Number(order.custodyReturnedAmount || 0) || 0,
+    lifecycleHistory: Array.isArray(order.lifecycleHistory) ? order.lifecycleHistory : []
+  };
+}
+
 async function enqueueOrPushOrderUpdate(order) {
   if (!order) return;
   const shipmentId = String(order.id || order._id || order.waybill || "").trim();
@@ -3580,16 +3942,7 @@ async function enqueueOrPushOrderUpdate(order) {
     enqueueCourierAction(
       "/api/shipments",
       "PUT",
-      {
-        id: shipmentId,
-        _id: order._id || shipmentId,
-        waybill: order.waybill || shipmentId,
-        status: order.status,
-        notes: order.notes || "",
-        note: order.notes || "",
-        postponeDate: order.postponeDate || null,
-        lifecycleHistory: Array.isArray(order.lifecycleHistory) ? order.lifecycleHistory : []
-      },
+      buildOfflineOrderPayload(order),
       `order:${shipmentId}`
     );
     if (typeof showToast === "function") {
@@ -3599,21 +3952,14 @@ async function enqueueOrPushOrderUpdate(order) {
   }
 
   try {
-    await pushOrderStatusToServer(order);
+    if (typeof pushOrderStatusToServer === "function") {
+      await pushOrderStatusToServer(order);
+    }
   } catch (_) {
     enqueueCourierAction(
       "/api/shipments",
       "PUT",
-      {
-        id: shipmentId,
-        _id: order._id || shipmentId,
-        waybill: order.waybill || shipmentId,
-        status: order.status,
-        notes: order.notes || "",
-        note: order.notes || "",
-        postponeDate: order.postponeDate || null,
-        lifecycleHistory: Array.isArray(order.lifecycleHistory) ? order.lifecycleHistory : []
-      },
+      buildOfflineOrderPayload(order),
       `order:${shipmentId}`
     );
   }
@@ -3639,8 +3985,21 @@ async function flushCourierOfflineQueue() {
       }
     }
     saveCourierOfflineQueue(remaining);
-    if (queue.length > remaining.length && typeof showToast === "function") {
-      showToast(`تمت مزامنة ${queue.length - remaining.length} عملية مؤجلة مع السيرفر`, "success");
+    const syncedCount = queue.length - remaining.length;
+    if (syncedCount > 0) {
+      if (typeof pushCourierNotification === "function") {
+        pushCourierNotification(
+          "مزامنة عمليات مؤجلة",
+          `تمت مزامنة ${syncedCount} عملية كانت محفوظة بدون إنترنت مع السيرفر`,
+          {
+            type: "success",
+            dedupeKey: `offline-flushed:${syncedCount}:${Date.now().toString().slice(0, -3)}`
+          }
+        );
+      }
+      if (typeof showToast === "function") {
+        showToast(`تمت مزامنة ${syncedCount} عملية مؤجلة مع السيرفر`, "success");
+      }
     }
   } finally {
     safiraOfflineFlushing = false;
@@ -3649,7 +4008,11 @@ async function flushCourierOfflineQueue() {
 
 window.addEventListener("online", () => {
   flushCourierOfflineQueue()
-    .then(() => syncCustodyAndRequestsStatusFromServer())
+    .then(() => {
+      if (typeof syncCustodyAndRequestsStatusFromServer === "function") {
+        return syncCustodyAndRequestsStatusFromServer();
+      }
+    })
     .catch(() => {});
 });
 
@@ -3671,9 +4034,10 @@ function saveCourierRequestsLog(list) {
 }
 
 function recordCourierRequestEntry(entry) {
+  if (!entry) return null;
   const current = loadCourierRequestsLog();
   const nextEntry = {
-    id: entry.id || `REQ-${Date.now()}`,
+    id: entry.id || `REQ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     type: entry.type || "request",
     label: entry.label || "طلب إداري",
     amount: Number(entry.amount || 0) || 0,
@@ -3682,13 +4046,12 @@ function recordCourierRequestEntry(entry) {
     createdAt: entry.createdAt || new Date().toISOString()
   };
 
-  const deduped = nextEntry.ref
-    ? current.filter(item => !(item.type === nextEntry.type && item.ref === nextEntry.ref && item.status === "قيد المراجعة"))
-    : current;
-
+  const deduped = current.filter(item => item.id !== nextEntry.id);
   const updated = [nextEntry, ...deduped].slice(0, 50);
   saveCourierRequestsLog(updated);
-  renderCourierRequestsLog();
+  if (typeof renderCourierRequestsLog === "function") {
+    renderCourierRequestsLog();
+  }
   return nextEntry;
 }
 
@@ -3759,6 +4122,13 @@ async function syncCustodyAndRequestsStatusFromServer() {
   };
 
   try {
+    const previousLogById = new Map(
+      (Array.isArray(window.courierRequestsLog) ? window.courierRequestsLog : []).map(item => [
+        String(item.id),
+        item
+      ])
+    );
+
     const [settlementsRes, duesRes, attemptsRes] = await Promise.all([
       window.apiRequest("/api/settlements", { method: "GET" }).catch(() => null),
       window.apiRequest("/api/dues-requests", { method: "GET" }).catch(() => null),
@@ -3797,7 +4167,7 @@ async function syncCustodyAndRequestsStatusFromServer() {
           mutated = true;
         }
       }
-      if (mutated) {
+      if (mutated && typeof saveCourierOrdersToStorage === "function") {
         saveCourierOrdersToStorage(ordersData);
       }
     }
@@ -3818,7 +4188,7 @@ async function syncCustodyAndRequestsStatusFromServer() {
       syncedLog.push({
         id: s._id || s.id || `SET-${s.createdAt || Math.random()}`,
         type: "settlement",
-        label: "طلب رد عهدة وتوريد",
+        label: s.isPartial ? "رد عهدة جزئي" : "طلب رد عهدة وتوريد",
         amount: Number(s.amount || 0) || 0,
         ref: s.receiver || "",
         status: normalizeRequestStatusLabel(s.status),
@@ -3851,6 +4221,24 @@ async function syncCustodyAndRequestsStatusFromServer() {
     }
 
     if (syncedLog.length > 0) {
+      for (const item of syncedLog) {
+        const prev = previousLogById.get(String(item.id));
+        const prevStatus = prev ? normalizeRequestStatusLabel(prev.status) : null;
+        if (prev && prevStatus === "قيد المراجعة" && item.status !== "قيد المراجعة") {
+          if (typeof pushCourierNotification === "function") {
+            pushCourierNotification(
+              item.status === "معتمد" ? "تم اعتماد طلبك" : "تم رفض طلبك",
+              `${item.label}${item.ref ? ` (${item.ref})` : ""} أصبح (${item.status})`,
+              {
+                type: item.status === "معتمد" ? "success" : "error",
+                toast: true,
+                dedupeKey: `req-status:${item.id}:${item.status}`
+              }
+            );
+          }
+        }
+      }
+
       syncedLog.sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt));
       saveCourierRequestsLog(syncedLog);
     }
@@ -3878,14 +4266,16 @@ function startCustodyAndRequestsSyncLoop(intervalMs = 30000) {
   }, intervalMs);
 }
 
-// ربط تسجيل الطلبات الجديدة تلقائياً في السجل المحلي عند الإرسال
+// ربط تسجيل الطلبات الجديدة في السجل المحلي في حال استدعاء دوال خارجية لم تسجل مسبقاً
 const safiraBaseSubmitSettlement = typeof submitGovCompanyPayment === "function" ? submitGovCompanyPayment : null;
-if (safiraBaseSubmitSettlement) {
-  window.submitGovCompanyPayment = async function submitGovCompanyPayment() {
+if (safiraBaseSubmitSettlement && !safiraBaseSubmitSettlement.__safiraLogged) {
+  const wrappedSettlement = async function submitGovCompanyPayment() {
+    const beforeCount = loadCourierRequestsLog().length;
     const requiredAmount = typeof getRequiredSettlementAmount === "function" ? getRequiredSettlementAmount() : 0;
     const receiver = (document.getElementById("govReceiverSelect")?.value || "").trim();
     const res = await safiraBaseSubmitSettlement();
-    if (requiredAmount > 0 && receiver) {
+    const afterCount = loadCourierRequestsLog().length;
+    if (afterCount === beforeCount && requiredAmount > 0 && receiver) {
       recordCourierRequestEntry({
         type: "settlement",
         label: "طلب رد عهدة وتوريد",
@@ -3896,18 +4286,22 @@ if (safiraBaseSubmitSettlement) {
     }
     return res;
   };
+  wrappedSettlement.__safiraLogged = true;
+  window.submitGovCompanyPayment = wrappedSettlement;
 }
 
 const safiraBaseSubmitDues = typeof submitCairoDuesRequest === "function" ? submitCairoDuesRequest : null;
-if (safiraBaseSubmitDues) {
-  window.submitCairoDuesRequest = async function submitCairoDuesRequest() {
+if (safiraBaseSubmitDues && !safiraBaseSubmitDues.__safiraLogged) {
+  const wrappedDues = async function submitCairoDuesRequest() {
+    const beforeCount = loadCourierRequestsLog().length;
     const method = document.getElementById("cairoPayoutMethod")?.value || "انستا باي";
     const summary = typeof calculateCourierFinancialSummary === "function"
       ? calculateCourierFinancialSummary()
       : { totalCommission: 0 };
     const amount = Number(summary.totalCommission || 0) || 0;
     const res = await safiraBaseSubmitDues();
-    if (amount > 0) {
+    const afterCount = loadCourierRequestsLog().length;
+    if (afterCount === beforeCount && amount > 0) {
       recordCourierRequestEntry({
         type: "dues",
         label: "طلب صرف مستحقات",
@@ -3918,16 +4312,20 @@ if (safiraBaseSubmitDues) {
     }
     return res;
   };
+  wrappedDues.__safiraLogged = true;
+  window.submitCairoDuesRequest = wrappedDues;
 }
 
 const safiraBaseRequestAttempt = typeof requestAnotherOrderAttempt === "function" ? requestAnotherOrderAttempt : null;
-if (safiraBaseRequestAttempt) {
-  window.requestAnotherOrderAttempt = async function requestAnotherOrderAttempt(orderId) {
+if (safiraBaseRequestAttempt && !safiraBaseRequestAttempt.__safiraLogged) {
+  const wrappedAttempt = async function requestAnotherOrderAttempt(orderId) {
+    const beforeCount = loadCourierRequestsLog().length;
     const order = (Array.isArray(ordersData) ? ordersData : []).find(
       o => String(o?.id) === String(orderId) || String(o?.waybill) === String(orderId)
     );
     const res = await safiraBaseRequestAttempt(orderId);
-    if (order) {
+    const afterCount = loadCourierRequestsLog().length;
+    if (afterCount === beforeCount && order) {
       recordCourierRequestEntry({
         type: "attempt",
         label: `طلب محاولة رقم ${order.requestedAttemptNumber || ""}`.trim(),
@@ -3938,6 +4336,8 @@ if (safiraBaseRequestAttempt) {
     }
     return res;
   };
+  wrappedAttempt.__safiraLogged = true;
+  window.requestAnotherOrderAttempt = wrappedAttempt;
 }
 
 async function openCourierPortalWithCloudSync(courier) {
@@ -3948,7 +4348,9 @@ async function openCourierPortalWithCloudSync(courier) {
     showToast("جاري تحديث البيانات من السيرفر...", "info");
   }
 
-  await syncCourierCloudDataBeforeOpen(courier);
+  if (typeof syncCourierCloudDataBeforeOpen === "function") {
+    await syncCourierCloudDataBeforeOpen(courier);
+  }
 
   loginBox?.classList.add("hidden");
   dashboardBox?.classList.remove("hidden");
@@ -4042,5 +4444,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   updateQueueBadge();
   window.addEventListener("online", updateQueueBadge);
   window.addEventListener("offline", updateQueueBadge);
+  window.addEventListener("storage", updateQueueBadge);
   setInterval(updateQueueBadge, 4000);
 })();
