@@ -2972,6 +2972,769 @@ async function syncCourierCloudDataBeforeOpen(courier = currentCourier) {
   }
 }
 
+// courier-extensions.js - Safira Courier Production Extensions
+
+const SAFIRA_OFFLINE_QUEUE_KEY = "safira_courier_offline_queue_v1";
+const SAFIRA_REQUESTS_LOG_KEY = "safira_courier_requests_log_v1";
+const SAFIRA_COURIER_ORDERS_KEY = "safira_courier_orders_cache_v1";
+
+window.courierRequestsLog = Array.isArray(window.courierRequestsLog)
+  ? window.courierRequestsLog
+  : loadCourierRequestsLog();
+
+let safiraCustodySyncTimer = null;
+let safiraOfflineFlushing = false;
+
+function getCourierAuthToken() {
+  return (
+    (typeof currentCourier !== "undefined" && currentCourier?.token) ||
+    sessionStorage.getItem("courier_token") ||
+    localStorage.getItem("courier_token") ||
+    ""
+  );
+}
+
+function setCourierAuthToken(token) {
+  const clean = String(token || "").trim();
+  if (typeof currentCourier !== "undefined" && currentCourier) {
+    currentCourier.token = clean || null;
+  }
+  if (!clean) {
+    sessionStorage.removeItem("courier_token");
+    localStorage.removeItem("courier_token");
+    return;
+  }
+  sessionStorage.setItem("courier_token", clean);
+  localStorage.setItem("courier_token", clean);
+}
+
+// 1. أداة اتصال موحدة تحقن Bearer Token تلقائياً مع مسار احتياطي
+if (typeof window.apiRequest !== "function") {
+  window.apiRequest = async function apiRequest(endpoint, options = {}) {
+    const base = typeof getCourierApiBaseUrl === "function"
+      ? getCourierApiBaseUrl()
+      : "https://safira-logistic.vercel.app/api";
+
+    const cleanBase = String(base).replace(/\/+$/, "");
+    const cleanEndpoint = String(endpoint || "").startsWith("/")
+      ? String(endpoint)
+      : `/${String(endpoint || "")}`;
+
+    const url = /^https?:\/\//i.test(String(endpoint || ""))
+      ? String(endpoint)
+      : `${cleanBase}${cleanEndpoint}`;
+
+    const token = getCourierAuthToken();
+    const headers = {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {})
+    };
+
+    const response = await fetch(url, {
+      ...options,
+      headers
+    });
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      const error = new Error(errText || `HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
+
+    const contentType = response.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      return await response.json();
+    }
+    return await response.text();
+  };
+}
+
+// 2. دوال دورة حياة الشحنة وحفظ الكاش وتهيئة الداشبورد
+function appendShipmentLifecycleEvent(order, stage, actor = "", meta = {}) {
+  if (!order || typeof order !== "object") return order;
+  if (!Array.isArray(order.lifecycleHistory)) {
+    order.lifecycleHistory = [];
+  }
+  const actorName =
+    actor ||
+    (typeof currentCourier !== "undefined" && currentCourier?.name) ||
+    order.courierName ||
+    order.courier ||
+    "المندوب";
+
+  order.lifecycleHistory.push({
+    stage: String(stage || "update"),
+    status: String(order.status || ""),
+    actor: String(actorName),
+    at: new Date().toISOString(),
+    ...meta
+  });
+  return order;
+}
+
+function saveCourierOrdersToStorage(list = ordersData) {
+  const safeList = Array.isArray(list) ? list : [];
+  try {
+    localStorage.setItem(SAFIRA_COURIER_ORDERS_KEY, JSON.stringify(safeList));
+  } catch (_) {}
+
+  try {
+    const prevCache = JSON.parse(localStorage.getItem("app_shipping_data") || "{}") || {};
+    localStorage.setItem("app_shipping_data", JSON.stringify({
+      ...prevCache,
+      orders: safeList,
+      updatedAt: new Date().toISOString()
+    }));
+  } catch (_) {}
+
+  return safeList;
+}
+
+function initCourierDashboard(courier = currentCourier) {
+  if (!courier) return;
+  if (typeof applyCourierSessionUI === "function") {
+    applyCourierSessionUI(courier);
+  }
+  if (typeof startAutomaticGPSHeartbeat === "function") {
+    startAutomaticGPSHeartbeat();
+  }
+  startCustodyAndRequestsSyncLoop();
+  flushCourierOfflineQueue().catch(() => {});
+  renderCourierRequestsLog();
+}
+
+// 3. مصادقة سيرفرية مع دعم التوكن
+async function authenticateCourierWithServer(usernameInput, passwordInput) {
+  const loginEndpoints = ["/api/auth/courier-login", "/api/couriers/login"];
+
+  for (const endpoint of loginEndpoints) {
+    try {
+      const res = await window.apiRequest(endpoint, {
+        method: "POST",
+        body: JSON.stringify({
+          username: usernameInput,
+          code: usernameInput,
+          password: passwordInput
+        })
+      });
+
+      const courierObj = res?.courier || res?.user || res?.data?.courier || res?.data || null;
+      const token = res?.token || res?.accessToken || res?.data?.token || "";
+
+      if (courierObj && (courierObj.id || courierObj._id || courierObj.name || courierObj.username)) {
+        if (token) setCourierAuthToken(token);
+        return { ok: true, courier: courierObj, token };
+      }
+    } catch (err) {
+      if (err && (err.status === 401 || err.status === 403)) {
+        return { ok: false, reason: "invalid_credentials" };
+      }
+    }
+  }
+
+  // مسار احتياطي للتوافق مع الواجهة الخلفية الحالية في حال عدم تفعيل مسار تسجيل الدخول المستقل
+  const data = await window.apiRequest("/api/couriers", { method: "GET" });
+  const couriersList = Array.isArray(data)
+    ? data
+    : (data?.couriers || data?.delegates || data?.data || []);
+
+  const inputLower = String(usernameInput || "").trim().toLowerCase();
+  const matchedCourier = couriersList.find(c => {
+    if (!c) return false;
+    const possibleUsers = [
+      c.username,
+      c.user,
+      c.code,
+      c.courierCode,
+      c.phone,
+      c.email,
+      c.name,
+      c.id,
+      c._id
+    ]
+      .filter(Boolean)
+      .map(v => String(v).trim().toLowerCase());
+
+    const userMatches = possibleUsers.includes(inputLower);
+    const passMatches = String(c.password ?? c.pass ?? "").trim() === String(passwordInput || "").trim();
+    return userMatches && passMatches;
+  });
+
+  if (!matchedCourier) {
+    return { ok: false, reason: "invalid_credentials" };
+  }
+
+  if (matchedCourier.token) {
+    setCourierAuthToken(matchedCourier.token);
+  }
+
+  return { ok: true, courier: matchedCourier, token: matchedCourier.token || "" };
+}
+
+const safiraBaseHandleLogin = typeof handleLogin === "function" ? handleLogin : null;
+window.handleLogin = async function handleLogin() {
+  const usernameInput = document.getElementById("loginUsername")?.value.trim() || "";
+  const passwordInput = document.getElementById("loginPassword")?.value.trim() || "";
+
+  if (!usernameInput || !passwordInput) {
+    if (typeof showToast === "function") {
+      showToast("يرجى إدخال اسم المستخدم أو الكود وكلمة المرور", "error");
+    }
+    return;
+  }
+
+  try {
+    const authResult = await authenticateCourierWithServer(usernameInput, passwordInput);
+    if (!authResult.ok) {
+      if (typeof showToast === "function") {
+        showToast("اسم المستخدم أو كلمة المرور غير صحيحة", "error");
+      }
+      return;
+    }
+
+    const matchedCourier = authResult.courier;
+    currentCourier = {
+      ...matchedCourier,
+      id: matchedCourier._id || matchedCourier.id || matchedCourier.username || usernameInput,
+      name: matchedCourier.name || matchedCourier.fullName || matchedCourier.username || usernameInput,
+      zone: matchedCourier.zone || matchedCourier.governorate || matchedCourier.region || "نطاق محدد من الإدارة",
+      token: authResult.token || matchedCourier.token || getCourierAuthToken() || null
+    };
+
+    localStorage.setItem("courier_name", currentCourier.name);
+    localStorage.setItem("courierId", currentCourier.id);
+    sessionStorage.setItem("safira_active_courier", JSON.stringify(currentCourier));
+
+    initCourierDashboard(currentCourier);
+    if (typeof showToast === "function") {
+      showToast(`مرحباً بك ${currentCourier.name}`, "success");
+    }
+
+    if (typeof renderAll === "function") renderAll();
+    if (typeof syncCourierShipmentsFromServer === "function") {
+      await syncCourierShipmentsFromServer();
+    }
+    await syncCustodyAndRequestsStatusFromServer();
+  } catch (error) {
+    console.error("Courier login failed:", error);
+    if (safiraBaseHandleLogin && error?.status !== 401) {
+      return await safiraBaseHandleLogin();
+    }
+    if (typeof showToast === "function") {
+      showToast("تعذر الاتصال بالسيرفر للتحقق من الحساب", "error");
+    }
+  }
+};
+
+// 4. إلزامية السبب/الملاحظة في حالات الرفض والمرتجع والتأجيل + تأكيد التحصيل والقفل قبل الحفظ
+function statusRequiresReasonNote(statusName) {
+  const norm = typeof normalizeStatusKey === "function"
+    ? normalizeStatusKey(statusName || "")
+    : String(statusName || "").trim().toLowerCase();
+
+  return (
+    norm.includes("مرتجع") ||
+    norm.includes("رفض") ||
+    norm.includes("تهرب") ||
+    norm.includes("مؤجل") ||
+    norm === "returned" ||
+    norm === "rejected" ||
+    norm === "postponed"
+  );
+}
+
+function buildOrderFieldSummaryText(order, nextStatus) {
+  const breakdown = typeof getOrderFinancialBreakdown === "function"
+    ? getOrderFinancialBreakdown({ ...order, status: nextStatus })
+    : { collectedAmount: Number(order.amount || 0) || 0, courierCommission: 0 };
+
+  const collectAmt = Number(breakdown.collectedAmount || 0);
+  const commAmt = Number(breakdown.netCourierCommission ?? breakdown.courierCommission ?? 0);
+  const lockNote = order.isOutOfCoverage ? " | تنبيه: خارج التغطية" : "";
+
+  return `بوليصة ${order.waybill || order.id} -> ${nextStatus} | تحصيل متوقع: ${collectAmt.toLocaleString()} ج.م | عمولة: ${commAmt.toLocaleString()} ج.م${lockNote}`;
+}
+
+window.handleOrderStatusChange = function handleOrderStatusChange(orderId, newStatus) {
+  const order = (Array.isArray(ordersData) ? ordersData : []).find(
+    o => String(o?.id) === String(orderId)
+  );
+  if (!order) return;
+
+  if (typeof isOrderStatusLockedForCourier === "function" && isOrderStatusLockedForCourier(order)) {
+    if (typeof showToast === "function") {
+      showToast("هذا الأوردر مقفول؛ اطلب محاولة جديدة من الإدارة أولاً", "warning");
+    }
+    if (typeof renderOrdersTable === "function") renderOrdersTable();
+    return;
+  }
+
+  if (newStatus === "مؤجل") {
+    activePostponeOrderId = orderId;
+    document.getElementById("postponeModal")?.classList.remove("hidden");
+    return;
+  }
+
+  if (statusRequiresReasonNote(newStatus) && !String(order.notes || "").trim()) {
+    const enteredReason = window.prompt(
+      `يرجى إدخال سبب (${newStatus}) للبوليصة ${order.waybill || order.id} (مطلوب):`,
+      ""
+    );
+    const cleanReason = String(enteredReason || "").trim();
+    if (!cleanReason) {
+      if (typeof showToast === "function") {
+        showToast(`يجب كتابة سبب واضح عند اختيار حالة (${newStatus})`, "error");
+      }
+      if (typeof renderOrdersTable === "function") renderOrdersTable();
+      return;
+    }
+    order.notes = cleanReason;
+  }
+
+  const summaryMsg = buildOrderFieldSummaryText(order, newStatus);
+  const shouldConfirm = newStatus === "تم التسليم" || statusRequiresReasonNote(newStatus);
+  if (shouldConfirm && !window.confirm(`تأكيد حفظ الحالة:\n${summaryMsg}`)) {
+    if (typeof renderOrdersTable === "function") renderOrdersTable();
+    return;
+  }
+
+  applyStatusRuleToOrder(order, newStatus);
+  appendShipmentLifecycleEvent(order, "status_updated", currentCourier?.name || "المندوب", {
+    notes: order.notes || ""
+  });
+  saveCourierOrdersToStorage(ordersData);
+  enqueueOrPushOrderUpdate(order);
+
+  if (typeof showToast === "function") {
+    showToast(`تم تحديث الحالة إلى (${newStatus})`, "success");
+  }
+  if (typeof renderAll === "function") renderAll();
+};
+
+const safiraBaseUpdateNotes = typeof updateOrderNotes === "function" ? updateOrderNotes : null;
+window.updateOrderNotes = function updateOrderNotes(id, val) {
+  const order = (Array.isArray(ordersData) ? ordersData : []).find(x => String(x?.id) === String(id));
+  if (!order) return;
+  order.notes = String(val ?? "").trim();
+  appendShipmentLifecycleEvent(order, "notes_updated", currentCourier?.name || "المندوب");
+  saveCourierOrdersToStorage(ordersData);
+  enqueueOrPushOrderUpdate(order);
+  if (typeof showToast === "function") {
+    showToast("تم حفظ الملاحظة", "success");
+  }
+  if (safiraBaseUpdateNotes && false) safiraBaseUpdateNotes(id, val);
+};
+
+// 5. صف انتظار أوفلاين عند انقطاع الشبكة
+function getCourierOfflineQueue() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAFIRA_OFFLINE_QUEUE_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveCourierOfflineQueue(queue) {
+  try {
+    localStorage.setItem(SAFIRA_OFFLINE_QUEUE_KEY, JSON.stringify(Array.isArray(queue) ? queue : []));
+  } catch (_) {}
+}
+
+function enqueueCourierAction(endpoint, method, payload, dedupeKey = "") {
+  const queue = getCourierOfflineQueue();
+  const item = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    dedupeKey,
+    endpoint,
+    method: method || "POST",
+    payload,
+    createdAt: new Date().toISOString()
+  };
+
+  const filtered = dedupeKey
+    ? queue.filter(q => q.dedupeKey !== dedupeKey)
+    : queue;
+
+  filtered.push(item);
+  saveCourierOfflineQueue(filtered);
+  return item;
+}
+
+async function enqueueOrPushOrderUpdate(order) {
+  if (!order) return;
+  const shipmentId = String(order.id || order._id || order.waybill || "").trim();
+  if (!shipmentId) return;
+
+  if (!navigator.onLine) {
+    enqueueCourierAction(
+      "/api/shipments",
+      "PUT",
+      {
+        id: shipmentId,
+        _id: order._id || shipmentId,
+        waybill: order.waybill || shipmentId,
+        status: order.status,
+        notes: order.notes || "",
+        note: order.notes || "",
+        postponeDate: order.postponeDate || null,
+        lifecycleHistory: Array.isArray(order.lifecycleHistory) ? order.lifecycleHistory : []
+      },
+      `order:${shipmentId}`
+    );
+    if (typeof showToast === "function") {
+      showToast("لا يوجد اتصال بالإنترنت — تم حفظ التحديث في قائمة الإرسال التلقائي", "warning");
+    }
+    return;
+  }
+
+  try {
+    await pushOrderStatusToServer(order);
+  } catch (_) {
+    enqueueCourierAction(
+      "/api/shipments",
+      "PUT",
+      {
+        id: shipmentId,
+        _id: order._id || shipmentId,
+        waybill: order.waybill || shipmentId,
+        status: order.status,
+        notes: order.notes || "",
+        note: order.notes || "",
+        postponeDate: order.postponeDate || null,
+        lifecycleHistory: Array.isArray(order.lifecycleHistory) ? order.lifecycleHistory : []
+      },
+      `order:${shipmentId}`
+    );
+  }
+}
+
+async function flushCourierOfflineQueue() {
+  if (safiraOfflineFlushing || !navigator.onLine) return;
+  const queue = getCourierOfflineQueue();
+  if (!queue.length || typeof window.apiRequest !== "function") return;
+
+  safiraOfflineFlushing = true;
+  const remaining = [];
+
+  try {
+    for (const item of queue) {
+      try {
+        await window.apiRequest(item.endpoint, {
+          method: item.method || "POST",
+          body: JSON.stringify(item.payload || {})
+        });
+      } catch (_) {
+        remaining.push(item);
+      }
+    }
+    saveCourierOfflineQueue(remaining);
+    if (queue.length > remaining.length && typeof showToast === "function") {
+      showToast(`تمت مزامنة ${queue.length - remaining.length} عملية مؤجلة مع السيرفر`, "success");
+    }
+  } finally {
+    safiraOfflineFlushing = false;
+  }
+}
+
+window.addEventListener("online", () => {
+  flushCourierOfflineQueue()
+    .then(() => syncCustodyAndRequestsStatusFromServer())
+    .catch(() => {});
+});
+
+// 6. سجل الطلبات المرسلة (محاولات - رد عهدة - صرف مستحقات) ومزامنة حالة العهدة من السيرفر
+function loadCourierRequestsLog() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAFIRA_REQUESTS_LOG_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveCourierRequestsLog(list) {
+  window.courierRequestsLog = Array.isArray(list) ? list : [];
+  try {
+    localStorage.setItem(SAFIRA_REQUESTS_LOG_KEY, JSON.stringify(window.courierRequestsLog));
+  } catch (_) {}
+}
+
+function recordCourierRequestEntry(entry) {
+  const current = loadCourierRequestsLog();
+  const nextEntry = {
+    id: entry.id || `REQ-${Date.now()}`,
+    type: entry.type || "request",
+    label: entry.label || "طلب إداري",
+    amount: Number(entry.amount || 0) || 0,
+    ref: entry.ref || "",
+    status: entry.status || "قيد المراجعة",
+    createdAt: entry.createdAt || new Date().toISOString()
+  };
+
+  const deduped = nextEntry.ref
+    ? current.filter(item => !(item.type === nextEntry.type && item.ref === nextEntry.ref && item.status === "قيد المراجعة"))
+    : current;
+
+  const updated = [nextEntry, ...deduped].slice(0, 50);
+  saveCourierRequestsLog(updated);
+  renderCourierRequestsLog();
+  return nextEntry;
+}
+
+function normalizeRequestStatusLabel(rawStatus) {
+  const s = String(rawStatus || "").trim().toLowerCase();
+  if (["approved", "accepted", "confirmed", "paid", "معتمد", "تم الاعتماد", "مقبول"].includes(s)) {
+    return "معتمد";
+  }
+  if (["rejected", "declined", "cancelled", "مرفوض"].includes(s)) {
+    return "مرفوض";
+  }
+  return "قيد المراجعة";
+}
+
+function renderCourierRequestsLog() {
+  const container = document.getElementById("courierRequestsLogContainer");
+  if (!container) return;
+
+  const list = Array.isArray(window.courierRequestsLog) ? window.courierRequestsLog : [];
+  if (!list.length) {
+    container.innerHTML = `<div class="text-xs text-slate-400 text-center p-4">لا توجد طلبات مسجلة حتى الآن</div>`;
+    return;
+  }
+
+  const escapeFn = typeof escapeCourierHtml === "function"
+    ? escapeCourierHtml
+    : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+  container.innerHTML = list.map(item => {
+    const statusLabel = normalizeRequestStatusLabel(item.status);
+    const badgeClass =
+      statusLabel === "معتمد"
+        ? "bg-emerald-100 text-emerald-800"
+        : statusLabel === "مرفوض"
+          ? "bg-rose-100 text-rose-800"
+          : "bg-amber-100 text-amber-800";
+
+    const amountText = Number(item.amount || 0) > 0
+      ? `<span class="text-xs font-black text-slate-800">${Number(item.amount).toLocaleString()} ج.م</span>`
+      : "";
+
+    return `
+      <div class="p-3 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs">
+        <div class="space-y-0.5">
+          <div class="font-bold text-slate-900">${escapeFn(item.label)} ${escapeFn(item.ref ? `(${item.ref})` : "")}</div>
+          <div class="text-[11px] text-slate-400">${escapeFn(new Date(item.createdAt || Date.now()).toLocaleString("ar-EG"))}</div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          ${amountText}
+          <span class="px-2.5 py-1 rounded-full font-bold ${badgeClass}">${escapeFn(statusLabel)}</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function syncCustodyAndRequestsStatusFromServer() {
+  if (!currentCourier || typeof window.apiRequest !== "function" || !navigator.onLine) return;
+  const courierId = String(currentCourier.id || currentCourier._id || "").trim();
+  const courierName = String(currentCourier.name || "").trim().toLowerCase();
+  if (!courierId && !courierName) return;
+
+  const belongsToCourier = (row) => {
+    if (!row) return false;
+    const rId = String(row.courierId || row.delegateId || row.courier?._id || row.courier?.id || "").trim();
+    const rName = String(row.courierName || row.name || row.courier?.name || "").trim().toLowerCase();
+    return (courierId && rId === courierId) || (courierName && rName === courierName);
+  };
+
+  try {
+    const [settlementsRes, duesRes, attemptsRes] = await Promise.all([
+      window.apiRequest("/api/settlements", { method: "GET" }).catch(() => null),
+      window.apiRequest("/api/dues-requests", { method: "GET" }).catch(() => null),
+      window.apiRequest("/api/attempt-requests", { method: "GET" }).catch(() => null)
+    ]);
+
+    const settlementsList = Array.isArray(settlementsRes)
+      ? settlementsRes
+      : (settlementsRes?.settlements || settlementsRes?.data || []);
+
+    const mySettlements = settlementsList.filter(belongsToCourier);
+    const approvedOrderRefs = new Set();
+    const pendingOrderRefs = new Set();
+
+    for (const s of mySettlements) {
+      const st = normalizeRequestStatusLabel(s.status);
+      const refs = Array.isArray(s.orderIds) ? s.orderIds : [];
+      if (st === "معتمد") {
+        refs.forEach(r => approvedOrderRefs.add(String(r)));
+      } else if (st === "قيد المراجعة") {
+        refs.forEach(r => pendingOrderRefs.add(String(r)));
+      }
+    }
+
+    if (Array.isArray(ordersData) && ordersData.length > 0) {
+      let mutated = false;
+      for (const o of ordersData) {
+        const ref = String(o.waybill || o.id || o._id || "");
+        if (approvedOrderRefs.has(ref) && !o.custodyApproved) {
+          o.custodyApproved = true;
+          o.custodyReturned = true;
+          o.custodyPending = false;
+          mutated = true;
+        } else if (pendingOrderRefs.has(ref) && !o.custodyApproved && !o.custodyReturned) {
+          o.custodyPending = true;
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        saveCourierOrdersToStorage(ordersData);
+      }
+    }
+
+    const duesList = Array.isArray(duesRes)
+      ? duesRes
+      : (duesRes?.duesRequests || duesRes?.requests || duesRes?.data || []);
+    const myDues = duesList.filter(belongsToCourier);
+
+    const attemptsList = Array.isArray(attemptsRes)
+      ? attemptsRes
+      : (attemptsRes?.attemptRequests || attemptsRes?.requests || attemptsRes?.data || []);
+    const myAttempts = attemptsList.filter(belongsToCourier);
+
+    const syncedLog = [];
+
+    for (const s of mySettlements) {
+      syncedLog.push({
+        id: s._id || s.id || `SET-${s.createdAt || Math.random()}`,
+        type: "settlement",
+        label: "طلب رد عهدة وتوريد",
+        amount: Number(s.amount || 0) || 0,
+        ref: s.receiver || "",
+        status: normalizeRequestStatusLabel(s.status),
+        createdAt: s.createdAt || s.updatedAt || new Date().toISOString()
+      });
+    }
+
+    for (const d of myDues) {
+      syncedLog.push({
+        id: d._id || d.id || `DUE-${d.createdAt || Math.random()}`,
+        type: "dues",
+        label: "طلب صرف مستحقات",
+        amount: Number(d.amount || 0) || 0,
+        ref: d.method || "",
+        status: normalizeRequestStatusLabel(d.status),
+        createdAt: d.createdAt || d.updatedAt || new Date().toISOString()
+      });
+    }
+
+    for (const a of myAttempts) {
+      syncedLog.push({
+        id: a._id || a.id || `ATT-${a.createdAt || Math.random()}`,
+        type: "attempt",
+        label: `طلب محاولة رقم ${a.requestedAttempt || ""}`.trim(),
+        amount: 0,
+        ref: a.waybill || a.orderId || "",
+        status: normalizeRequestStatusLabel(a.status),
+        createdAt: a.createdAt || a.updatedAt || new Date().toISOString()
+      });
+    }
+
+    if (syncedLog.length > 0) {
+      syncedLog.sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt));
+      saveCourierRequestsLog(syncedLog);
+    }
+
+    if (typeof renderFinancials === "function") {
+      renderFinancials();
+    }
+    if (typeof renderOrdersTable === "function") {
+      renderOrdersTable();
+    }
+  } catch (err) {
+    console.warn("Failed to sync custody and requests status:", err);
+  }
+}
+
+function startCustodyAndRequestsSyncLoop(intervalMs = 30000) {
+  if (safiraCustodySyncTimer) {
+    clearInterval(safiraCustodySyncTimer);
+  }
+  syncCustodyAndRequestsStatusFromServer().catch(() => {});
+  safiraCustodySyncTimer = setInterval(() => {
+    if (currentCourier && navigator.onLine) {
+      syncCustodyAndRequestsStatusFromServer().catch(() => {});
+    }
+  }, intervalMs);
+}
+
+// ربط تسجيل الطلبات الجديدة تلقائياً في السجل المحلي عند الإرسال
+const safiraBaseSubmitSettlement = typeof submitGovCompanyPayment === "function" ? submitGovCompanyPayment : null;
+if (safiraBaseSubmitSettlement) {
+  window.submitGovCompanyPayment = async function submitGovCompanyPayment() {
+    const requiredAmount = typeof getRequiredSettlementAmount === "function" ? getRequiredSettlementAmount() : 0;
+    const receiver = (document.getElementById("govReceiverSelect")?.value || "").trim();
+    const res = await safiraBaseSubmitSettlement();
+    if (requiredAmount > 0 && receiver) {
+      recordCourierRequestEntry({
+        type: "settlement",
+        label: "طلب رد عهدة وتوريد",
+        amount: requiredAmount,
+        ref: receiver,
+        status: "قيد المراجعة"
+      });
+    }
+    return res;
+  };
+}
+
+const safiraBaseSubmitDues = typeof submitCairoDuesRequest === "function" ? submitCairoDuesRequest : null;
+if (safiraBaseSubmitDues) {
+  window.submitCairoDuesRequest = async function submitCairoDuesRequest() {
+    const method = document.getElementById("cairoPayoutMethod")?.value || "انستا باي";
+    const summary = typeof calculateCourierFinancialSummary === "function"
+      ? calculateCourierFinancialSummary()
+      : { totalCommission: 0 };
+    const amount = Number(summary.totalCommission || 0) || 0;
+    const res = await safiraBaseSubmitDues();
+    if (amount > 0) {
+      recordCourierRequestEntry({
+        type: "dues",
+        label: "طلب صرف مستحقات",
+        amount,
+        ref: method,
+        status: "قيد المراجعة"
+      });
+    }
+    return res;
+  };
+}
+
+const safiraBaseRequestAttempt = typeof requestAnotherOrderAttempt === "function" ? requestAnotherOrderAttempt : null;
+if (safiraBaseRequestAttempt) {
+  window.requestAnotherOrderAttempt = async function requestAnotherOrderAttempt(orderId) {
+    const order = (Array.isArray(ordersData) ? ordersData : []).find(
+      o => String(o?.id) === String(orderId) || String(o?.waybill) === String(orderId)
+    );
+    const res = await safiraBaseRequestAttempt(orderId);
+    if (order) {
+      recordCourierRequestEntry({
+        type: "attempt",
+        label: `طلب محاولة رقم ${order.requestedAttemptNumber || ""}`.trim(),
+        amount: 0,
+        ref: order.waybill || order.id,
+        status: "قيد المراجعة"
+      });
+    }
+    return res;
+  };
+}
+
+
+
+
 async function openCourierPortalWithCloudSync(courier) {
   const loginBox = document.getElementById("courierLoginOverlay") || document.getElementById("loginOverlay");
   const dashboardBox = document.getElementById("courierDashboard") || document.getElementById("mainDashboard");
@@ -3051,3 +3814,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     console.error("DOMContentLoaded courier init error:", err);
   }
 });
+
+
+
