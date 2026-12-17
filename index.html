@@ -57,7 +57,7 @@
                 </div>
             </div>
 
-            <button onclick="handleLogin()" class="w-full py-4 bg-safira-600 hover:bg-safira-700 text-white font-bold rounded-xl shadow-lg transition flex items-center justify-center gap-2 text-sm">
+            <button type="button" onclick="handleLogin()" class="w-full py-4 bg-safira-600 hover:bg-safira-700 text-white font-bold rounded-xl shadow-lg transition flex items-center justify-center gap-2 text-sm">
                 <i class="fa-solid fa-right-to-bracket"></i> تسجيل الدخول
             </button>
             <div class="text-center">
@@ -91,11 +91,11 @@
                     </div>
                 </div>
 
-                <button onclick="openNotificationModal()" class="relative p-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition border border-slate-700">
+                <button type="button" onclick="openNotificationModal()" class="relative p-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition border border-slate-700">
                     <i class="fa-solid fa-bell text-lg"></i>
                     <span id="notifBadge" class="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] w-4 h-4 rounded-full flex items-center justify-center font-bold">1</span>
                 </button>
-                <button onclick="handleLogout()" class="p-2.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 rounded-xl transition border border-rose-500/30 text-xs font-bold flex items-center gap-1">
+                <button type="button" onclick="handleLogout()" class="p-2.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 rounded-xl transition border border-rose-500/30 text-xs font-bold flex items-center gap-1">
                     <i class="fa-solid fa-power-off"></i> خروج
                 </button>
             </div>
@@ -144,13 +144,13 @@
 
     <main id="mainDashboard" class="flex-1 max-w-7xl w-full mx-auto p-4 flex flex-col gap-6 hidden">
         <div class="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
-            <button onclick="switchTab('orders')" id="tabBtn-orders" class="tab-btn px-5 py-2.5 rounded-xl font-bold text-sm bg-white text-slate-600 hover:bg-slate-100 shadow-sm border border-slate-200 flex items-center gap-2 transition">
+            <button type="button" onclick="switchTab('orders')" id="tabBtn-orders" class="tab-btn px-5 py-2.5 rounded-xl font-bold text-sm bg-white text-slate-600 hover:bg-slate-100 shadow-sm border border-slate-200 flex items-center gap-2 transition">
                 <i class="fa-solid fa-box-open"></i> صفحة الأوردرات (<span id="ordersCountTab">3</span>)
             </button>
-            <button onclick="switchTab('warehouse')" id="tabBtn-warehouse" class="tab-btn px-5 py-2.5 rounded-xl font-bold text-sm bg-white text-slate-600 hover:bg-slate-100 shadow-sm border border-slate-200 flex items-center gap-2 transition">
+            <button type="button" onclick="switchTab('warehouse')" id="tabBtn-warehouse" class="tab-btn px-5 py-2.5 rounded-xl font-bold text-sm bg-white text-slate-600 hover:bg-slate-100 shadow-sm border border-slate-200 flex items-center gap-2 transition">
                 <i class="fa-solid fa-warehouse"></i> عمليات المخزن (<span id="warehouseCountTab">1</span>)
             </button>
-            <button onclick="switchTab('financials')" id="tabBtn-financials" class="tab-btn px-5 py-2.5 rounded-xl font-bold text-sm bg-safira-600 text-white shadow-md flex items-center gap-2 transition">
+            <button type="button" onclick="switchTab('financials')" id="tabBtn-financials" class="tab-btn px-5 py-2.5 rounded-xl font-bold text-sm bg-safira-600 text-white shadow-md flex items-center gap-2 transition">
                 <i class="fa-solid fa-wallet"></i> الحسابات والمستحقات
             </button>
         </div>
@@ -254,104 +254,136 @@
                     </table>
                 </div>
             </div>
+
+            <div id="courierRequestsLogSection" class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="text-sm font-black text-slate-900">سجل طلبات المحاولات والعهدة والمستحقات</h3>
+                    <span class="text-[11px] text-slate-400">تحديث تلقائي مع السيرفر</span>
+                </div>
+                <div id="courierRequestsLogContainer" class="space-y-2">
+                    <div class="text-xs text-slate-400 text-center p-4">لا توجد طلبات مسجلة حتى الآن</div>
+                </div>
+            </div>
         </div>
     </main>
 
     <div id="postponeModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
-        <div class="bg-white w-full max-w-md rounded-2xl shadow-2xl p-6 flex flex-col gap-4">
+        <div class="bg-white w-full max-w-md rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4">
             <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div class="font-bold text-slate-800 text-base flex items-center gap-2">
-                    <i class="fa-solid fa-calendar-days text-purple-600"></i> تحديد تاريخ التأجيل للأوردر
-                </div>
-                <button onclick="closePostponeModal()" class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-xmark text-lg"></i></button>
+                <h3 class="text-base font-black text-slate-900">تأجيل موعد التسليم</h3>
+                <button type="button" onclick="closePostponeModal()" class="text-slate-400 hover:text-slate-700 font-bold text-sm">✕</button>
             </div>
-            <p class="text-xs text-slate-500">اختر تاريخ التأجيل المطلوب. إذا تجاوز التاريخ أسبوعاً سيتحول آلياً إلى <span class="text-red-600 font-bold">مرتجع</span>.</p>
-            <div class="flex flex-col gap-2">
-                <label class="text-xs font-bold text-slate-700" for="postponeDateInput">تاريخ التأجيل المستهدف:</label>
-                <input type="date" id="postponeDateInput" class="p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-purple-500 focus:outline-none">
+
+            <div class="space-y-2">
+                <label for="postponeDateInput" class="block text-xs font-bold text-slate-700">اختر التاريخ الجديد للتسليم</label>
+                <input type="date" id="postponeDateInput"
+                    class="w-full text-xs px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-slate-900" />
+                <p class="text-[11px] text-amber-700 font-semibold">
+                    ملاحظة: إذا تجاوز التأجيل 7 أيام يتم تحويل الأوردر تلقائياً إلى مرتجع.
+                </p>
             </div>
-            <div class="flex items-center justify-end gap-3 pt-2">
-                <button onclick="closePostponeModal()" class="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold hover:bg-slate-200">إلغاء</button>
-                <button onclick="confirmPostponeDate()" class="px-5 py-2 bg-purple-600 text-white rounded-xl text-xs font-bold hover:bg-purple-700 shadow-sm">تأكيد الحفظ</button>
+
+            <div class="flex items-center justify-end gap-2 pt-2">
+                <button type="button" onclick="closePostponeModal()"
+                    class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50">
+                    إلغاء
+                </button>
+                <button type="button" onclick="confirmPostponeDate()"
+                    class="px-5 py-2 rounded-xl bg-safira-600 hover:bg-safira-700 text-white text-xs font-black">
+                    تأكيد التأجيل
+                </button>
             </div>
         </div>
     </div>
 
     <div id="govPaymentModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
-        <div class="bg-white w-full max-w-md rounded-2xl shadow-2xl p-6 flex flex-col gap-4">
+        <div class="bg-white w-full max-w-lg rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4">
             <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div class="font-bold text-slate-800 text-base flex items-center gap-2">
-                    <i class="fa-solid fa-hand-holding-dollar text-safira-600"></i> تسليم نقدية الشركة (توزيع المبالغ)
-                </div>
-                <button onclick="closeGovPaymentModal()" class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-xmark text-lg"></i></button>
+                <h3 class="text-base font-black text-slate-900">رد العهدة وتوريد النقدية</h3>
+                <button type="button" onclick="closeGovPaymentModal()" class="text-slate-400 hover:text-slate-700 font-bold text-sm">✕</button>
             </div>
-            <div class="flex flex-col gap-3">
+
+            <div class="p-3 rounded-xl bg-slate-900 text-white flex items-center justify-between text-xs">
+                <span>الإجمالي الواجب توريده:</span>
+                <strong id="modalGovTotalDues" class="text-sm font-black text-amber-300">0 ج.م</strong>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                    <label class="text-xs font-bold text-slate-700 mb-1 block" for="govReceiverSelect">اسم المسؤول / المستلم للإدارة:</label>
-                    <select id="govReceiverSelect" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-safira-500 focus:outline-none">
-                        <option value="أستاذ محمود السيد (مدير الخزينة)">أستاذ محمود السيد (مدير الخزينة)</option>
-                        <option value="أستاذة مريم أحمد (مشرفة الحسابات)">أستاذة مريم أحمد (مشرفة الحسابات)</option>
-                    </select>
+                    <label for="splitCashAmount" class="block text-xs font-bold text-slate-700 mb-1">كاش</label>
+                    <input type="number" step="any" min="0" id="splitCashAmount" oninput="calculateSplitTotal()" placeholder="0"
+                        class="w-full text-xs px-3 py-2 rounded-xl border border-slate-300 bg-slate-50" />
                 </div>
-
-                <div class="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs text-slate-700 flex justify-between items-center font-bold">
-                    <span>إجمالي النقدية الواجب توريدها:</span>
-                    <span id="modalGovTotalDues" class="text-safira-600 text-base">0 ج.م</span>
+                <div>
+                    <label for="splitWalletAmount" class="block text-xs font-bold text-slate-700 mb-1">محفظة إلكترونية</label>
+                    <input type="number" step="any" min="0" id="splitWalletAmount" oninput="calculateSplitTotal()" placeholder="0"
+                        class="w-full text-xs px-3 py-2 rounded-xl border border-slate-300 bg-slate-50" />
                 </div>
-
-                <div class="grid grid-cols-3 gap-2">
-                    <div>
-                        <label class="text-[11px] font-bold text-slate-600 mb-1 block" for="splitCashAmount">مبلغ كاش:</label>
-                        <input type="number" id="splitCashAmount" placeholder="0" oninput="calculateSplitTotal()" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-safira-500 focus:outline-none">
-                    </div>
-                    <div>
-                        <label class="text-[11px] font-bold text-slate-600 mb-1 block" for="splitWalletAmount">مبلغ محفظة:</label>
-                        <input type="number" id="splitWalletAmount" placeholder="0" oninput="calculateSplitTotal()" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-safira-500 focus:outline-none">
-                    </div>
-                    <div>
-                        <label class="text-[11px] font-bold text-slate-600 mb-1 block" for="splitInstapayAmount">مبلغ انستا باي:</label>
-                        <input type="number" id="splitInstapayAmount" placeholder="0" oninput="calculateSplitTotal()" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-safira-500 focus:outline-none">
-                    </div>
-                </div>
-
-                <div class="text-[11px] text-slate-500 flex justify-between px-1">
-                    <span>المجموع الموزع: <strong id="splitSumDisplay" class="text-slate-800">0 ج.م</strong></span>
-                    <span id="splitValidationMsg" class="text-amber-600 font-bold"></span>
+                <div>
+                    <label for="splitInstapayAmount" class="block text-xs font-bold text-slate-700 mb-1">انستا باي</label>
+                    <input type="number" step="any" min="0" id="splitInstapayAmount" oninput="calculateSplitTotal()" placeholder="0"
+                        class="w-full text-xs px-3 py-2 rounded-xl border border-slate-300 bg-slate-50" />
                 </div>
             </div>
-            <div class="flex items-center justify-end gap-3 pt-2">
-                <button onclick="closeGovPaymentModal()" class="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold hover:bg-slate-200">إلغاء</button>
-                <button onclick="submitGovCompanyPayment()" class="px-5 py-2 bg-safira-600 text-white rounded-xl text-xs font-bold hover:bg-safira-700 shadow-sm">إرسال الطلب للإدارة</button>
+
+            <div class="flex items-center justify-between text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <div>المجموع المُدخل: <strong id="splitSumDisplay" class="text-slate-900">0 ج.م</strong></div>
+                <div id="splitValidationMsg" class="font-bold"></div>
+            </div>
+
+            <div>
+                <label for="govReceiverSelect" class="block text-xs font-bold text-slate-700 mb-1">جهة أو مسئول الاستلام</label>
+                <select id="govReceiverSelect" class="w-full text-xs px-3 py-2.5 rounded-xl border border-slate-300 bg-white">
+                    <option value="">اختر مسئول أو خزينة الاستلام</option>
+                    <option value="خزينة الشركة الرئيسية">خزينة الشركة الرئيسية</option>
+                    <option value="الحسابات والمراجعة">الحسابات والمراجعة</option>
+                    <option value="أمين المخزن / الفرع">أمين المخزن / الفرع</option>
+                </select>
+            </div>
+
+            <div class="flex items-center justify-end gap-2 pt-2">
+                <button type="button" onclick="closeGovPaymentModal()"
+                    class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50">
+                    إلغاء
+                </button>
+                <button type="button" onclick="submitGovCompanyPayment()"
+                    class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black">
+                    إرسال طلب رد العهدة
+                </button>
             </div>
         </div>
     </div>
 
     <div id="cairoDuesModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
-        <div class="bg-white w-full max-w-md rounded-2xl shadow-2xl p-6 flex flex-col gap-4">
+        <div class="bg-white w-full max-w-md rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4">
             <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div class="font-bold text-slate-800 text-base flex items-center gap-2">
-                    <i class="fa-solid fa-file-invoice-dollar text-blue-600"></i> طلب صرف المستحقات
-                </div>
-                <button onclick="closeCairoDuesModal()" class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-xmark text-lg"></i></button>
+                <h3 class="text-base font-black text-slate-900">طلب صرف المستحقات</h3>
+                <button type="button" onclick="closeCairoDuesModal()" class="text-slate-400 hover:text-slate-700 font-bold text-sm">✕</button>
             </div>
-            <p class="text-xs text-slate-500">تقديم طلب صرف عمولاتك المستحقة على الشحنات المسلمة:</p>
-            <div class="flex flex-col gap-3">
-                <div>
-                    <label class="text-xs font-bold text-slate-700 mb-1 block" for="cairoPayoutMethod">طريقة الصرف:</label>
-                    <select id="cairoPayoutMethod" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none">
-                        <option value="انستا باي">انستا باي (InstaPay)</option>
-                        <option value="محفظة">محفظة إلكترونية</option>
-                        <option value="كاش">كاش (من المقر الرئيسي)</option>
-                    </select>
-                </div>
-                <div class="bg-blue-50 p-3 rounded-xl border border-blue-100 text-xs text-blue-800 flex justify-between items-center">
-                    <span>إجمالي المستحقات المطلوبة:</span>
-                    <span id="modalCairoDuesAmount" class="font-black text-blue-700 text-base">0 ج.م</span>
-                </div>
+
+            <div class="p-3 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-between text-xs">
+                <span class="text-blue-900 font-bold">إجمالي العمولات المستحقة:</span>
+                <strong id="modalCairoDuesAmount" class="text-sm font-black text-blue-700">0 ج.م</strong>
             </div>
-            <div class="flex items-center justify-end gap-3 pt-2">
-                <button onclick="closeCairoDuesModal()" class="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold hover:bg-slate-200">إلغاء</button>
-                <button onclick="submitCairoDuesRequest()" class="px-5 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 shadow-sm">إرسال الطلب</button>
+
+            <div>
+                <label for="cairoPayoutMethod" class="block text-xs font-bold text-slate-700 mb-1">طريقة الصرف المفضلة</label>
+                <select id="cairoPayoutMethod" class="w-full text-xs px-3 py-2.5 rounded-xl border border-slate-300 bg-white">
+                    <option value="انستا باي">انستا باي</option>
+                    <option value="محفظة إلكترونية">محفظة إلكترونية</option>
+                    <option value="كاش">كاش</option>
+                </select>
+            </div>
+
+            <div class="flex items-center justify-end gap-2 pt-2">
+                <button type="button" onclick="closeCairoDuesModal()"
+                    class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50">
+                    إلغاء
+                </button>
+                <button type="button" onclick="submitCairoDuesRequest()"
+                    class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black">
+                    تأكيد طلب الصرف
+                </button>
             </div>
         </div>
     </div>
@@ -362,11 +394,11 @@
                 <div class="font-bold text-slate-800 text-base flex items-center gap-2">
                     <i class="fa-solid fa-bell text-safira-600"></i> إشعارات الإدارة
                 </div>
-                <button onclick="closeNotificationModal()" class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-xmark text-lg"></i></button>
+                <button type="button" onclick="closeNotificationModal()" class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-xmark text-lg"></i></button>
             </div>
             <div class="flex flex-col gap-3 max-h-80 overflow-y-auto" id="notificationListContainer"></div>
             <div class="text-center pt-2">
-                <button onclick="closeNotificationModal()" class="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold hover:bg-slate-200 w-full">إغلاق</button>
+                <button type="button" onclick="closeNotificationModal()" class="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold hover:bg-slate-200 w-full">إغلاق</button>
             </div>
         </div>
     </div>
