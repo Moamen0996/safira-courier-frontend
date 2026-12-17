@@ -1168,23 +1168,60 @@ function applyStatusRuleToOrder(order, statusName) {
 
 function confirmPostponeDate() {
   const dateVal = document.getElementById("postponeDateInput")?.value;
-  const order = ordersData.find(o => String(o?.id) === String(activePostponeOrderId));
+  const order = (Array.isArray(ordersData) ? ordersData : []).find(
+    o => String(o?.id) === String(activePostponeOrderId)
+  );
+
   if (order && dateVal) {
     order.postponeDate = dateVal;
     const chosenDate = new Date(dateVal);
     const diffDays = (chosenDate - new Date()) / (1000 * 60 * 60 * 24);
     const nextStatus = diffDays > 7 ? "مرتجع" : "مؤجل";
-    applyStatusRuleToOrder(order, nextStatus);
-    Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
-    showToast(
-      order.status === "مرتجع"
-        ? "تم تحويل الأوردر آلياً إلى مرتجع لتجاوز التأجيل أسبوعاً"
-        : "تم تأجيل الأوردر بنجاح",
-      "success"
-    );
+
+    if (typeof applyStatusRuleToOrder === "function") {
+      applyStatusRuleToOrder(order, nextStatus);
+    } else {
+      order.status = nextStatus;
+    }
+
+    if (nextStatus === "مرتجع" && !String(order.notes || "").trim()) {
+      order.notes = `تحويل تلقائي إلى مرتجع لتجاوز موعد التأجيل 7 أيام (${dateVal})`;
+    }
+
+    if (typeof appendShipmentLifecycleEvent === "function") {
+      appendShipmentLifecycleEvent(
+        order,
+        nextStatus === "مرتجع" ? "postpone_auto_returned" : "postponed",
+        currentCourier?.name || "المندوب",
+        { postponeDate: dateVal, notes: order.notes || "" }
+      );
+    }
+
+    if (typeof saveCourierOrdersToStorage === "function") {
+      saveCourierOrdersToStorage(ordersData);
+    }
+
+    if (typeof enqueueOrPushOrderUpdate === "function") {
+      enqueueOrPushOrderUpdate(order);
+    } else if (typeof pushOrderStatusToServer === "function") {
+      Promise.resolve(pushOrderStatusToServer(order)).catch(() => {});
+    }
+
+    if (typeof showToast === "function") {
+      showToast(
+        order.status === "مرتجع"
+          ? "تم تحويل الأوردر آلياً إلى مرتجع لتجاوز التأجيل أسبوعاً"
+          : "تم تأجيل الأوردر بنجاح",
+        "success"
+      );
+    }
   }
+
+  activePostponeOrderId = null;
   document.getElementById("postponeModal")?.classList.add("hidden");
-  renderAll();
+  if (typeof renderAll === "function") {
+    renderAll();
+  }
 }
 
 function closePostponeModal() {
