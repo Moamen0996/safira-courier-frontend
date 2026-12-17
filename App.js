@@ -2499,12 +2499,120 @@ function getFinancialEligibleOrders(summary) {
   });
 }
 
+function getOrderNetCustodyValue(order, evalData) {
+  const netComp = Number(evalData?.netCompanyAmount);
+  if (!Number.isNaN(netComp)) return roundCourierMoney(netComp);
+  const collected = Number(evalData?.collectedAmount ?? order?.collectedAmount ?? 0) || 0;
+  const comm = Number(evalData?.netCourierCommission ?? evalData?.courierCommission ?? order?.courierCommission ?? 0) || 0;
+  return roundCourierMoney(collected - comm);
+}
+
+function getOrderReturnedCustodyValue(order, evalData) {
+  const fullNet = Math.max(0, getOrderNetCustodyValue(order, evalData));
+  if (order?.custodyReturned || order?.custodyApproved || order?.settled) {
+    return fullNet;
+  }
+  const partialReturned = Number(order?.custodyReturnedAmount || 0) || 0;
+  return Math.min(fullNet, Math.max(0, roundCourierMoney(partialReturned)));
+}
+
+function getOrderPendingCustodyValue(order, evalData) {
+  const fullNet = Math.max(0, getOrderNetCustodyValue(order, evalData));
+  const alreadyReturned = getOrderReturnedCustodyValue(order, evalData);
+  const remainingOnOrder = Math.max(0, roundCourierMoney(fullNet - alreadyReturned));
+  if (remainingOnOrder <= 0) return 0;
+
+  if (order?.custodyPending && !Number(order?.custodyPendingAmount)) {
+    return remainingOnOrder;
+  }
+  const partialPending = Number(order?.custodyPendingAmount || 0) || 0;
+  return Math.min(remainingOnOrder, Math.max(0, roundCourierMoney(partialPending)));
+}
+
+function calculateCourierFinancialSummary() {
+  const list = Array.isArray(ordersData) ? ordersData : [];
+
+  const financialEntries = list
+    .map(order => ({
+      order,
+      evalData: typeof getOrderFinancialBreakdown === "function"
+        ? getOrderFinancialBreakdown(order)
+        : null
+    }))
+    .filter(({ order, evalData }) => {
+      const isDelivered = String(order?.status || "").trim() === "تم التسليم";
+      return isDelivered || Boolean(evalData?.hasFinancialImpact);
+    });
+
+  const deliveredOrders = financialEntries.map(item => item.order);
+
+  const totalCollected = roundCourierMoney(
+    financialEntries.reduce(
+      (sum, { evalData }) => sum + (Number(evalData?.collectedAmount) || 0),
+      0
+    )
+  );
+
+  const totalCommission = roundCourierMoney(
+    financialEntries.reduce(
+      (sum, { evalData }) => sum + (Number(evalData?.netCourierCommission ?? evalData?.courierCommission) || 0),
+      0
+    )
+  );
+
+  const grossCustody = roundCourierMoney(
+    financialEntries.reduce((sum, { order, evalData }) => {
+      return sum + getOrderNetCustodyValue(order, evalData);
+    }, 0)
+  );
+
+  const returnedCustody = roundCourierMoney(
+    financialEntries.reduce((sum, { order, evalData }) => {
+      return sum + getOrderReturnedCustodyValue(order, evalData);
+    }, 0)
+  );
+
+  const pendingCustody = roundCourierMoney(
+    financialEntries.reduce((sum, { order, evalData }) => {
+      return sum + getOrderPendingCustodyValue(order, evalData);
+    }, 0)
+  );
+
+  const remainingCustody = Math.max(0, roundCourierMoney(grossCustody - returnedCustody - pendingCustody));
+  const companyShare = remainingCustody;
+  const custodyReturned = remainingCustody === 0 && pendingCustody === 0 && grossCustody > 0;
+
+  return {
+    deliveredOrders,
+    financialEntries,
+    totalCollected,
+    totalCommission,
+    grossCustody,
+    returnedCustody,
+    pendingCustody,
+    remainingCustody,
+    companyShare,
+    custodyReturned
+  };
+}
+
+function getSplitPaymentBreakdown() {
+  const cash = Math.max(0, Number(document.getElementById("splitCashAmount")?.value) || 0);
+  const wallet = Math.max(0, Number(document.getElementById("splitWalletAmount")?.value) || 0);
+  const instapay = Math.max(0, Number(document.getElementById("splitInstapayAmount")?.value) || 0);
+  const totalSplit = roundCourierMoney(cash + wallet + instapay);
+
+  return { cash, wallet, instapay, totalSplit };
+}
+
 function openGovPaymentModal() {
   if (!currentCourier) return;
   const requiredAmount = getRequiredSettlementAmount();
 
   if (requiredAmount <= 0) {
-    showToast("لا توجد مبالغ متاحة للتسوية حالياً", "warning");
+    if (typeof showToast === "function") {
+      showToast("لا توجد مبالغ متاحة للتسوية حالياً", "warning");
+    }
     return;
   }
 
@@ -2520,31 +2628,42 @@ function openGovPaymentModal() {
   if (instapayEl) instapayEl.value = "";
   if (totalEl) totalEl.innerText = `${requiredAmount.toLocaleString()} ج.م`;
   if (sumEl) sumEl.innerText = "0 ج.م";
-  if (msgEl) msgEl.innerText = "";
+  if (msgEl) {
+    msgEl.innerText = "";
+    msgEl.className = "text-xs";
+  }
 
   document.getElementById("govPaymentModal")?.classList.remove("hidden");
 }
 
 function calculateSplitTotal() {
   const requiredAmount = getRequiredSettlementAmount();
-  const cash = Number(document.getElementById("splitCashAmount")?.value) || 0;
-  const wallet = Number(document.getElementById("splitWalletAmount")?.value) || 0;
-  const instapay = Number(document.getElementById("splitInstapayAmount")?.value) || 0;
+  const { totalSplit } = getSplitPaymentBreakdown();
 
-  const totalSplit = roundCourierMoney(cash + wallet + instapay);
   const sumEl = document.getElementById("splitSumDisplay");
   if (sumEl) sumEl.innerText = `${totalSplit.toLocaleString()} ج.م`;
 
   const msgEl = document.getElementById("splitValidationMsg");
   if (!msgEl) return;
 
-  if (totalSplit !== requiredAmount) {
-    msgEl.innerText = `المتبقي: ${roundCourierMoney(requiredAmount - totalSplit).toLocaleString()} ج.م`;
-    msgEl.className = "text-amber-600 font-bold";
-  } else {
-    msgEl.innerText = "متطابق تماماً ✓";
-    msgEl.className = "text-emerald-600 font-bold";
+  if (totalSplit <= 0) {
+    msgEl.innerText = `أدخل مبلغاً أكبر من 0 (المتاح للرد: ${requiredAmount.toLocaleString()} ج.م)`;
+    msgEl.className = "text-slate-500 font-bold text-xs";
+    return;
   }
+
+  if (totalSplit > requiredAmount) {
+    const excess = roundCourierMoney(totalSplit - requiredAmount);
+    msgEl.innerText = `المبلغ يتجاوز العهدة المتاحة بـ ${excess.toLocaleString()} ج.م`;
+    msgEl.className = "text-rose-600 font-bold text-xs";
+    return;
+  }
+
+  const remainingAfter = roundCourierMoney(requiredAmount - totalSplit);
+  msgEl.innerText = remainingAfter === 0
+    ? "سيتم رد كامل العهدة المتبقية ✓"
+    : `سداد جزئي صالح ✓ — سيتبقى من العهدة: ${remainingAfter.toLocaleString()} ج.م`;
+  msgEl.className = "text-emerald-600 font-bold text-xs";
 }
 
 async function submitGovCompanyPayment() {
@@ -2552,50 +2671,86 @@ async function submitGovCompanyPayment() {
   const requiredAmount = getRequiredSettlementAmount();
 
   if (requiredAmount <= 0) {
-    showToast("لا توجد عهدة مطلوبة للرد حالياً", "warning");
+    if (typeof showToast === "function") {
+      showToast("لا توجد عهدة متاحة للرد حالياً", "warning");
+    }
     return;
   }
 
-  const cash = Number(document.getElementById("splitCashAmount")?.value) || 0;
-  const wallet = Number(document.getElementById("splitWalletAmount")?.value) || 0;
-  const instapay = Number(document.getElementById("splitInstapayAmount")?.value) || 0;
-  const totalSplit = roundCourierMoney(cash + wallet + instapay);
+  const { cash, wallet, instapay, totalSplit } = getSplitPaymentBreakdown();
 
-  if (totalSplit !== requiredAmount) {
-    showToast(
-      `مجموع المبالغ المقسمة (${totalSplit.toLocaleString()} ج.م) لا يتطابق مع الإجمالي الواجب توريده (${requiredAmount.toLocaleString()} ج.م)`,
-      "error"
-    );
+  if (totalSplit <= 0) {
+    if (typeof showToast === "function") {
+      showToast("يرجى إدخال مبلغ أكبر من صفر لرد العهدة", "error");
+    }
+    return;
+  }
+
+  if (totalSplit > requiredAmount) {
+    if (typeof showToast === "function") {
+      showToast(
+        `المبلغ المدخل (${totalSplit.toLocaleString()} ج.م) أكبر من العهدة المتاحة (${requiredAmount.toLocaleString()} ج.م)`,
+        "error"
+      );
+    }
     return;
   }
 
   const receiver = (document.getElementById("govReceiverSelect")?.value || "").trim();
   if (!receiver) {
-    showToast("يرجى اختيار جهة أو مسئول استلام العهدة", "error");
+    if (typeof showToast === "function") {
+      showToast("يرجى اختيار جهة أو مسئول استلام العهدة", "error");
+    }
     return;
   }
 
-  const summary = typeof calculateCourierFinancialSummary === "function"
-    ? calculateCourierFinancialSummary()
-    : { deliveredOrders: [] };
+  const summary = calculateCourierFinancialSummary();
+  const entries = Array.isArray(summary.financialEntries) ? summary.financialEntries : [];
+  let leftToAllocate = totalSplit;
+  const affectedOrderRefs = [];
+  const rollbackSnapshots = [];
 
-  const eligibleOrders = getFinancialEligibleOrders(summary);
-  const orderRefs = eligibleOrders
-    .filter(o => !o.custodyReturned && !o.custodyApproved && !o.settled)
-    .map(o => o.waybill || o.id || o._id)
-    .filter(Boolean);
+  for (const { order, evalData } of entries) {
+    if (leftToAllocate <= 0) break;
+    const fullNet = Math.max(0, getOrderNetCustodyValue(order, evalData));
+    const alreadyReturned = getOrderReturnedCustodyValue(order, evalData);
+    const alreadyPending = getOrderPendingCustodyValue(order, evalData);
+    const availableOnOrder = Math.max(0, roundCourierMoney(fullNet - alreadyReturned - alreadyPending));
+
+    if (availableOnOrder <= 0) continue;
+
+    const allocated = Math.min(availableOnOrder, leftToAllocate);
+    leftToAllocate = roundCourierMoney(leftToAllocate - allocated);
+
+    rollbackSnapshots.push({
+      order,
+      prevPendingAmount: order.custodyPendingAmount,
+      prevPendingFlag: order.custodyPending
+    });
+
+    order.custodyPendingAmount = roundCourierMoney(alreadyPending + allocated);
+    order.custodyPending = true;
+
+    const ref = order.waybill || order.id || order._id;
+    if (ref) affectedOrderRefs.push(ref);
+  }
+
+  const remainingCustodyAfter = roundCourierMoney(requiredAmount - totalSplit);
 
   const payload = {
     courierId: currentCourier.id || currentCourier._id,
     name: currentCourier.name,
     zone: currentCourier.zone || "",
-    accountMode: "settlement",
+    accountMode: typeof getCourierAccountMode === "function" ? getCourierAccountMode(currentCourier) : "settlement",
     requestType: "custody_return",
-    amount: requiredAmount,
+    isPartial: remainingCustodyAfter > 0,
+    amount: totalSplit,
+    remainingCustodyAfter,
     breakdown: { cash, wallet, instapay },
     receiver,
-    orderIds: orderRefs,
-    status: "قيد المراجعة"
+    orderIds: affectedOrderRefs,
+    status: "قيد المراجعة",
+    createdAt: new Date().toISOString()
   };
 
   try {
@@ -2608,21 +2763,40 @@ async function submitGovCompanyPayment() {
       body: JSON.stringify(payload)
     });
 
-    eligibleOrders.forEach(o => {
-      if (!o.custodyReturned && !o.custodyApproved && !o.settled) {
-        o.custodyPending = true;
-      }
-    });
-
+    if (typeof saveCourierOrdersToStorage === "function") {
+      saveCourierOrdersToStorage(ordersData);
+    }
+    if (typeof recordCourierRequestEntry === "function") {
+      recordCourierRequestEntry({
+        type: "settlement",
+        label: remainingCustodyAfter > 0 ? "رد عهدة جزئي" : "طلب رد عهدة وتوريد",
+        amount: totalSplit,
+        ref: receiver,
+        status: "قيد المراجعة"
+      });
+    }
     if (typeof renderFinancials === "function") {
       renderFinancials();
     }
 
-    showToast("تم إرسال طلب رد العهدة وتوريد النقدية بنجاح إلى الإدارة", "success");
+    if (typeof showToast === "function") {
+      showToast(
+        remainingCustodyAfter > 0
+          ? `تم إرسال دفعة بقيمة (${totalSplit.toLocaleString()} ج.م) وتبقى (${remainingCustodyAfter.toLocaleString()} ج.م)`
+          : "تم إرسال طلب رد العهدة وتوريد النقدية بنجاح إلى الإدارة",
+        "success"
+      );
+    }
     closeGovPaymentModal();
   } catch (error) {
+    rollbackSnapshots.forEach(({ order, prevPendingAmount, prevPendingFlag }) => {
+      order.custodyPendingAmount = prevPendingAmount;
+      order.custodyPending = prevPendingFlag;
+    });
     console.error("Settlement error:", error);
-    showToast("تعذر إرسال طلب رد العهدة إلى السيرفر", "error");
+    if (typeof showToast === "function") {
+      showToast("تعذر إرسال طلب رد العهدة إلى السيرفر", "error");
+    }
   }
 }
 
@@ -2631,23 +2805,26 @@ function closeGovPaymentModal() {
 }
 
 function openCairoDuesModal() {
-  const summary = typeof calculateCourierFinancialSummary === "function"
-    ? calculateCourierFinancialSummary()
-    : { totalCommission: 0, remainingCustody: 0, custodyReturned: false, deliveredOrders: [] };
-
+  const summary = calculateCourierFinancialSummary();
   const eligibleOrders = getFinancialEligibleOrders(summary);
-  const hasPendingCustody = eligibleOrders.some(
-    o => o.custodyPending && !o.custodyReturned && !o.custodyApproved && !o.settled
-  );
+  const hasPendingCustody =
+    Number(summary.pendingCustody || 0) > 0 ||
+    eligibleOrders.some(
+      o => o.custodyPending && !o.custodyReturned && !o.custodyApproved && !o.settled
+    );
 
   if (Number(summary.remainingCustody || 0) > 0 || hasPendingCustody) {
-    showToast("يجب رد العهدة واعتمادها من الإدارة أولاً قبل طلب صرف المستحقات", "warning");
+    if (typeof showToast === "function") {
+      showToast("يجب رد العهدة بالكامل واعتمادها من الإدارة أولاً قبل طلب صرف المستحقات", "warning");
+    }
     return;
   }
 
   const totalCommission = Number(summary.totalCommission) || 0;
   if (totalCommission <= 0) {
-    showToast("لا توجد عمولات مستحقة للصرف حالياً", "warning");
+    if (typeof showToast === "function") {
+      showToast("لا توجد عمولات مستحقة للصرف حالياً", "warning");
+    }
     return;
   }
 
@@ -2667,7 +2844,9 @@ async function submitCairoDuesRequest() {
   const { totalCommission } = calculateCourierFinancialSummary();
 
   if (totalCommission <= 0) {
-    showToast("لا توجد عمولات متاحة للصرف حالياً", "warning");
+    if (typeof showToast === "function") {
+      showToast("لا توجد عمولات متاحة للصرف حالياً", "warning");
+    }
     return;
   }
 
@@ -2684,11 +2863,24 @@ async function submitCairoDuesRequest() {
         })
       });
     }
-    showToast("تم إرسال طلب صرف المستحقات بنجاح للإدارة", "success");
+    if (typeof recordCourierRequestEntry === "function") {
+      recordCourierRequestEntry({
+        type: "dues",
+        label: "طلب صرف مستحقات",
+        amount: totalCommission,
+        ref: method,
+        status: "قيد المراجعة"
+      });
+    }
+    if (typeof showToast === "function") {
+      showToast("تم إرسال طلب صرف المستحقات بنجاح للإدارة", "success");
+    }
     closeCairoDuesModal();
   } catch (error) {
     console.error("Dues request error:", error);
-    showToast("تعذر إرسال طلب صرف المستحقات إلى السيرفر", "error");
+    if (typeof showToast === "function") {
+      showToast("تعذر إرسال طلب صرف المستحقات إلى السيرفر", "error");
+    }
   }
 }
 
@@ -2719,7 +2911,6 @@ function renderNotifications() {
     container.appendChild(div);
   });
 }
-
 function showToast(message, type = "success") {
   const container = document.getElementById("toastContainer");
   if (!container) return;
